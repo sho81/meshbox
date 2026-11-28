@@ -184,11 +184,14 @@ td3 = tempfile.mkdtemp(prefix="f31-fetch-")
 with open(os.path.join(td3, "nodes-ever.json"), "w") as f:
     json.dump({K1[:8]: {"last": "x"}, "aabb9999": {"last": "y"}}, f)
 mkm.MAP_URL = f"http://127.0.0.1:{port}/api/v1/nodes"
-hits, scanned, xfer = mkm.fetch_matches(td3)
+# F33: fetch_and_tee also records the raw stream — parse test keeps the same
+# assertions, the tee just needs a target path now.
+hits, scanned, xfer = mkm.fetch_and_tee(td3, os.path.join(td3, "tee.gz.part"))
 srv.shutdown()
 check("t7a streaming parse: 3 scanned, only wanted prefixes hit",
-      scanned == 3 and set(hits) == {K1[:8]} and hits[K1[:8]] == K1.lower(),
-      str((scanned, hits)))
+      scanned == 3 and set(hits) == {K1[:8]} and hits[K1[:8]] == K1.lower()
+      and xfer > 0 and os.path.getsize(os.path.join(td3, "tee.gz.part")) == xfer,
+      str((scanned, hits, xfer)))
 merged = mkm.merge_existing(td3, hits)             # no old file -> hits as-is
 mkm.write_json_atomic(os.path.join(td3, "mesh-keys.json"), merged)
 check("t7b written key map round-trips",

@@ -16,10 +16,20 @@ carries a confirm warning and the service enforces a 15 min cooldown. The
 reply is streamed and parsed object-by-object (raw_decode), so peak memory
 stays low even on a 1 GB Pi; only matching keys are kept.
 
+F33: the complete reply is kept as a gzipped snapshot, not just the handful
+of matched keys: <state-dir>/keymap-snapshot-YYYYMMDD-HHMM.json.gz. The raw
+bytes are teed to a ".part" file while parsing; the snapshot goes live only
+after the whole run validated — HTTP 200, gzip decompressed to EOF (a
+truncated 19 MB stream would otherwise look fine mid-flight) and at least
+one node parsed. A failed run never touches existing snapshots or keys.
+After a successful swap the two newest snapshots are kept (rollback copy),
+older ones are pruned.
+
 After every run it writes <state-dir>/keymap-status.json:
     {"last_run": "YYYY-MM-DD HH:MM UTC", "result": "OK|SKIPPED|FAIL",
      "detail": "1234 nodes scanned, 20 keys stored, 18.2 MB transfer",
-     "file_bytes": 1394}
+     "file_bytes": 1394, "snapshot": "keymap-snapshot-...json.gz",
+     "snapshot_bytes": 19223347}
 which the dashboard renders as "Last node lookup: ... — OK (...)".
 
 Usage:
@@ -41,6 +51,9 @@ DEFAULT_STATE_DIR = "/var/lib/meshcore"
 KEYS_FILE = "mesh-keys.json"
 STATUS_FILE = "keymap-status.json"
 NODES_EVER_FILE = "nodes-ever.json"
+SNAPSHOT_PREFIX = "keymap-snapshot-"          # F33 dated snapshots
+SNAPSHOT_SUFFIX = ".json.gz"
+SNAPSHOT_KEEP = 2
 UA = "meshbox-keymap/1.0 (+local dashboard key refresh)"
 
 
@@ -56,11 +69,11 @@ def write_json_atomic(path, obj):
     os.replace(tmp, path)
 
 
-def write_status(state_dir, result, detail, started, file_bytes=None):
+def write_status(state_dir, result, detail, started, extra=None):
     st = {"last_run": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(started)),
           "result": result, "detail": detail}
-    if file_bytes is not None:
-        st["file_bytes"] = file_bytes
+    if extra:
+        st.update(extra)
     try:
         write_json_atomic(os.path.join(state_dir, STATUS_FILE), st)
     except OSError as e:
@@ -106,18 +119,45 @@ def iter_objects(stream, decoder):
         buf += chunk
 
 
-def fetch_matches(state_dir):
-    """Stream the public node list; return (hits dict, scanned, xfer_bytes)."""
+class _Tee:
+    """Pass-through reader recording every byte it serves into a sink file."""
+
+    def __init__(self, src, sink):
+        self.src, self.sink = src, sink
+        self.count = 0
+
+    def read(self, n=-1):
+        chunk = self.src.read(n)
+        if chunk:
+            self.sink.write(chunk)
+            self.count += len(chunk)
+        return chunk
+
+
+def fetch_and_tee(state_dir, tmp_path):
+    """Stream the public node list into tmp_path; parse while doing so.
+
+    Returns (hits, scanned, xfer_bytes). Raises on any integrity doubt:
+    non-gzip-clean stream (BadGzipFile/OSError at EOF) or zero nodes — the
+    caller then discards tmp_path and keeps every previous file untouched.
+    The snapshot is always gzipped: an uncompressed reply gets compressed
+    on the way in.
+    """
     want = wanted_prefixes(state_dir)
     req = urllib.request.Request(MAP_URL, headers={
         "Accept-Encoding": "gzip", "User-Agent": UA})
-    hits, scanned, xfer = {}, 0, 0
+    hits, scanned = {}, 0
     decoder = json.JSONDecoder()
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        xfer = int(resp.headers.get("Content-Length") or 0)
-        raw = resp
-        if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
-            raw = gzip.GzipFile(fileobj=resp)
+    with urllib.request.urlopen(req, timeout=60) as resp, \
+            open(tmp_path, "wb") as tmpf:
+        gzipped = (resp.headers.get("Content-Encoding") or "").lower() == "gzip"
+        sink = tmpf
+        gz_wrap = None
+        if not gzipped:                     # store snapshots uniformly gzip-compressed
+            gz_wrap = gzip.GzipFile(fileobj=tmpf, mode="wb")
+            sink = gz_wrap
+        tee = _Tee(resp, sink)
+        raw = gzip.GzipFile(fileobj=tee) if gzipped else tee
         for node in iter_objects(raw, decoder):
             scanned += 1
             pk = node.get("public_key") if isinstance(node, dict) else None
@@ -125,7 +165,29 @@ def fetch_matches(state_dir):
                 pref = pk[:8].upper()
                 if not want or pref in want:
                     hits[pref] = pk.lower()
-    return hits, scanned, xfer
+        if gz_wrap is not None:
+            gz_wrap.close()                 # gzip trailer; errors would surface here
+        if scanned < 1:
+            raise ValueError("reply parsed but contained no nodes")
+    return hits, scanned, tee.count
+
+
+def snapshot_name(started):
+    return f"{SNAPSHOT_PREFIX}{time.strftime('%Y%m%d-%H%M', time.gmtime(started))}{SNAPSHOT_SUFFIX}"
+
+
+def prune_snapshots(state_dir):
+    """Keep the SNAPSHOT_KEEP newest dated snapshots, drop the rest."""
+    try:
+        names = sorted(n for n in os.listdir(state_dir)
+                       if n.startswith(SNAPSHOT_PREFIX) and n.endswith(SNAPSHOT_SUFFIX))
+        for old in names[:-SNAPSHOT_KEEP]:
+            try:
+                os.remove(os.path.join(state_dir, old))
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def merge_existing(state_dir, new_hits):
@@ -157,15 +219,30 @@ def main():
                      args.detail or "no detail", started)
         return 0
 
+    snap = os.path.join(args.state_dir, snapshot_name(started))
+    tmp = snap + ".part"
     try:
-        hits, scanned, xfer = fetch_matches(args.state_dir)
+        try:
+            hits, scanned, xfer = fetch_and_tee(args.state_dir, tmp)
+            os.replace(tmp, snap)           # validated -> snapshot goes live
+        except BaseException:
+            try:
+                os.remove(tmp)              # never leave a half snapshot behind
+            except OSError:
+                pass
+            raise
+        prune_snapshots(args.state_dir)
         merged = merge_existing(args.state_dir, hits)
         out = os.path.join(args.state_dir, KEYS_FILE)
         write_json_atomic(out, merged)
         size = os.path.getsize(out)
+        snap_bytes = os.path.getsize(snap)
         detail = (f"{scanned} nodes scanned, {len(merged)} keys stored, "
-                  f"{xfer / 1e6:.1f} MB transfer, file {size / 1024:.1f} KB")
-        write_status(args.state_dir, "OK", detail, started, file_bytes=size)
+                  f"{xfer / 1e6:.1f} MB transfer, file {size / 1024:.1f} KB, "
+                  f"snapshot {snap_bytes / 1e6:.1f} MB")
+        write_status(args.state_dir, "OK", detail, started,
+                     extra={"file_bytes": size, "snapshot": os.path.basename(snap),
+                            "snapshot_bytes": snap_bytes})
         log("OK: " + detail)
         return 0
     except Exception as e:                       # noqa: BLE001 - report, never crash silently

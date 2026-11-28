@@ -389,3 +389,21 @@ watchdog section for the same identity strings: watchdog Details now append
 Regression suite: `test-f34.py` (10 checks: MAC regex shapes, MAC vs. bridge
 cell wording, bare-hex normalization, HTML escaping, header position, and
 the watchdog `SN` detail on a synthetic /sys tree).
+
+## F33 · Gzipped full-list snapshots for the node key lookup — 2026-11-28
+
+The key refresh (F31) used to throw the ~19 MB public node list away after
+extracting the handful of matched keys. It now keeps the complete reply as a
+dated snapshot: `<state-dir>/keymap-snapshot-YYYYMMDD-HHMM.json.gz`. The raw
+bytes are teed to a `.part` file while parsing, and the snapshot goes live
+only after the whole run validated — HTTP 200, gzip decompressed cleanly to
+EOF (a truncated stream would otherwise look fine mid-flight) and at least
+one node parsed; an uncompressed reply is compressed on the way in so the
+snapshot format stays uniform. A failed run never touches existing snapshots
+or keys. After a successful swap the two newest snapshots are kept (rollback
+copies), older ones pruned. `keymap-status.json` gained `snapshot` +
+`snapshot_bytes`, and the dashboard detail line shows the snapshot size.
+
+Regression suite: `test-f33.py` (13 checks against a local HTTP fixture:
+happy path, truncated and corrupt gzip, empty array, uncompressed reply,
+pruning, dated-name format/sort). `test-f31.py` adapted to the tee signature.

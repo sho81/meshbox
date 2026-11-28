@@ -6,6 +6,12 @@ engine comments and test file names.
 
 ## 2026-11-28
 
+- F33: **gzipped full-list snapshots** — the node key lookup keeps the whole
+  public map list as `keymap-snapshot-YYYYMMDD-HHMM.json.gz` (was: matched
+  keys only); teed during download, swapped in atomically only after
+  validating HTTP 200 + clean gzip EOF + >=1 node, failed runs never touch
+  existing files, two newest snapshots kept for rollback; status JSON gained
+  `snapshot`/`snapshot_bytes`, new `tests/test-f33.py` (13 checks)
 - F34: **USB serial strings + chip MAC in the tables** — new "Serial / MAC"
   column in the USB serial devices table (native-USB ESPs expose the chip MAC
   as the USB serial string; bridge chips expose their own serial, tooltip says
