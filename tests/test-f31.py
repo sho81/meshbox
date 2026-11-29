@@ -186,7 +186,7 @@ with open(os.path.join(td3, "nodes-ever.json"), "w") as f:
 mkm.MAP_URL = f"http://127.0.0.1:{port}/api/v1/nodes"
 # F33: fetch_and_tee also records the raw stream — parse test keeps the same
 # assertions, the tee just needs a target path now.
-hits, scanned, xfer = mkm.fetch_and_tee(td3, os.path.join(td3, "tee.gz.part"))
+hits, _auto_names, scanned, xfer = mkm.fetch_and_tee(td3, os.path.join(td3, "tee.gz.part"))
 srv.shutdown()
 check("t7a streaming parse: 3 scanned, only wanted prefixes hit",
       scanned == 3 and set(hits) == {K1[:8]} and hits[K1[:8]] == K1.lower()

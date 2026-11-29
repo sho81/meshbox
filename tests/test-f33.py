@@ -53,8 +53,8 @@ def check(name, cond, info=""):
 # --- payload fixtures ---------------------------------------------------------
 MATCH = "73C1F5D1"
 FULL = MATCH + "0" * 56
-nodes = [{"public_key": FULL, "name": "n0"},
-         {"public_key": "AB" + "1" * 62, "name": "n1"},
+nodes = [{"public_key": FULL, "name": "n0", "adv_name": "  Auto Node Zero  "},
+         {"public_key": "AB" + "1" * 62, "name": "n1", "adv_name": "Auto One"},
          {"public_key": "CD" + "2" * 62, "name": "n2"}]
 PAYLOAD = json.dumps(nodes).encode()
 GZ = gzip.compress(PAYLOAD)
@@ -124,6 +124,9 @@ with tempfile.TemporaryDirectory() as td:
           rc == 0 and len(sn) == 1 and re.fullmatch(r"keymap-snapshot-\d{8}-\d{4}\.json\.gz", sn[0]),
           str(sn))
     check("t1 keys updated", keys(td) == {MATCH: FULL.lower()}, str(keys(td)))
+    auto = json.load(open(os.path.join(td, mk.AUTO_NAMES_FILE)))
+    check("t1 F35 auto-name map: matched prefix only, adv_name stripped",
+          auto == {MATCH: "Auto Node Zero"}, str(auto))
     st = status(td)
     check("t1 status OK carries snapshot + bytes",
           st["result"] == "OK" and st.get("snapshot") == sn[0]

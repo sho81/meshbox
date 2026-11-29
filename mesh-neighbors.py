@@ -179,6 +179,11 @@ KEY_MAP_FILE = os.path.join(STATE_DIR, "mesh-keys.json")
 # F31: outcome of the last key lookup run, written by mesh-keymap.py (and by
 # the time-sync service when it refuses a too-early refresh).
 KEYMAP_STATUS_FILE = os.path.join(STATE_DIR, "keymap-status.json")
+# F35: automatic prefix -> advertised name (adv_name) taken from the same
+# map.meshcore.io list as the keys, written by mesh-keymap.py. Lowest priority
+# in name resolution: the manual maps (mesh-node-names.json, box-config
+# "node_names") always win over auto names.
+AUTO_NAMES_FILE = os.path.join(STATE_DIR, "mesh-names-auto.json")
 PORTS_FILE = os.path.join(STATE_DIR, "ports.json")
 USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 TEMPS_STATE_FILE = os.path.join(STATE_DIR, "temps-ever.json")
@@ -244,11 +249,23 @@ _BOX_NAMES = _BOX.get("node_names") if isinstance(_BOX.get("node_names"), dict) 
 
 
 def load_names():
+    # F35 priority chain: map-derived auto names < mesh-node-names.json <
+    # box-config node_names. Missing/empty auto map is normal (no lookup run
+    # yet) and stays silent; a corrupt one gets a warning, like the others.
     names = {}
+    try:
+        with open(AUTO_NAMES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            names = {str(k).upper(): str(v) for k, v in data.items()}
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        log(f"warning: no valid auto name map at {AUTO_NAMES_FILE} ({e})")
     try:
         with open(NAMES_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        names = {str(k).upper(): str(v) for k, v in data.items()}
+        names.update({str(k).upper(): str(v) for k, v in data.items()})
     except (OSError, ValueError) as e:
         log(f"warning: no valid name map at {NAMES_FILE} ({e})")
     names.update({str(k).upper(): str(v) for k, v in _BOX_NAMES.items()})

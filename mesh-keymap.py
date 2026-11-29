@@ -8,6 +8,10 @@ public_key prefix; map.meshcore.io opens a node deep link only for the FULL
 stores, for every prefix we have ever heard (nodes-ever.json), the full key
 in <state-dir>/mesh-keys.json. Nodes that were never published on the map
 get no entry and therefore no link — nothing is invented or leaked here.
+Since F35 the same run also stores each matched node's advertised name
+(adv_name) in <state-dir>/mesh-names-auto.json; the engine uses it as the
+lowest-priority label source (mesh-node-names.json and box-config
+node_names still win).
 
 The API has no partial query: prefix params are ignored server-side and
 /nodes/<prefix> is a 400, so the full list is the minimum work. It is served
@@ -49,6 +53,7 @@ import urllib.request
 MAP_URL = "https://map.meshcore.io/api/v1/nodes"
 DEFAULT_STATE_DIR = "/var/lib/meshcore"
 KEYS_FILE = "mesh-keys.json"
+AUTO_NAMES_FILE = "mesh-names-auto.json"          # F35 adv_name map
 STATUS_FILE = "keymap-status.json"
 NODES_EVER_FILE = "nodes-ever.json"
 SNAPSHOT_PREFIX = "keymap-snapshot-"          # F33 dated snapshots
@@ -137,16 +142,16 @@ class _Tee:
 def fetch_and_tee(state_dir, tmp_path):
     """Stream the public node list into tmp_path; parse while doing so.
 
-    Returns (hits, scanned, xfer_bytes). Raises on any integrity doubt:
-    non-gzip-clean stream (BadGzipFile/OSError at EOF) or zero nodes — the
-    caller then discards tmp_path and keeps every previous file untouched.
+    Returns (hits, auto_names, scanned, xfer_bytes). Raises on any integrity
+    doubt: non-gzip-clean stream (BadGzipFile/OSError at EOF) or zero nodes —
+    the caller then discards tmp_path and keeps every previous file untouched.
     The snapshot is always gzipped: an uncompressed reply gets compressed
     on the way in.
     """
     want = wanted_prefixes(state_dir)
     req = urllib.request.Request(MAP_URL, headers={
         "Accept-Encoding": "gzip", "User-Agent": UA})
-    hits, scanned = {}, 0
+    hits, auto_names, scanned = {}, {}, 0
     decoder = json.JSONDecoder()
     with urllib.request.urlopen(req, timeout=60) as resp, \
             open(tmp_path, "wb") as tmpf:
@@ -160,16 +165,20 @@ def fetch_and_tee(state_dir, tmp_path):
         raw = gzip.GzipFile(fileobj=tee) if gzipped else tee
         for node in iter_objects(raw, decoder):
             scanned += 1
-            pk = node.get("public_key") if isinstance(node, dict) else None
-            if isinstance(pk, str) and len(pk) == 64:
-                pref = pk[:8].upper()
-                if not want or pref in want:
-                    hits[pref] = pk.lower()
+            if not isinstance(node, dict):
+                continue
+            pk = node.get("public_key")
+            pref = pk[:8].upper() if isinstance(pk, str) and len(pk) == 64 else None
+            if pref and (not want or pref in want):
+                hits[pref] = pk.lower()
+                name = node.get("adv_name")         # F35: advertised name too
+                if isinstance(name, str) and name.strip():
+                    auto_names[pref] = name.strip()
         if gz_wrap is not None:
             gz_wrap.close()                 # gzip trailer; errors would surface here
         if scanned < 1:
             raise ValueError("reply parsed but contained no nodes")
-    return hits, scanned, tee.count
+    return hits, auto_names, scanned, tee.count
 
 
 def snapshot_name(started):
@@ -190,13 +199,16 @@ def prune_snapshots(state_dir):
         pass
 
 
-def merge_existing(state_dir, new_hits):
-    path = os.path.join(state_dir, KEYS_FILE)
+def merge_existing(state_dir, new_hits, file_name=KEYS_FILE, lower_values=True):
+    """Merge new hits over the stored map (new entries win); F35 reuses this
+    for the adv_name map (lower_values=False, names are shown verbatim)."""
+    path = os.path.join(state_dir, file_name)
     try:
         with open(path, "r", encoding="utf-8") as f:
             old = json.load(f)
         if isinstance(old, dict):
-            merged = {str(k).upper(): str(v).lower() for k, v in old.items()}
+            merged = {str(k).upper(): (str(v).lower() if lower_values else str(v))
+                      for k, v in old.items()}
             merged.update(new_hits)
             return merged
     except (OSError, ValueError):
@@ -223,7 +235,7 @@ def main():
     tmp = snap + ".part"
     try:
         try:
-            hits, scanned, xfer = fetch_and_tee(args.state_dir, tmp)
+            hits, auto_names, scanned, xfer = fetch_and_tee(args.state_dir, tmp)
             os.replace(tmp, snap)           # validated -> snapshot goes live
         except BaseException:
             try:
@@ -235,9 +247,13 @@ def main():
         merged = merge_existing(args.state_dir, hits)
         out = os.path.join(args.state_dir, KEYS_FILE)
         write_json_atomic(out, merged)
+        merged_names = merge_existing(args.state_dir, auto_names,
+                                      file_name=AUTO_NAMES_FILE, lower_values=False)
+        write_json_atomic(os.path.join(args.state_dir, AUTO_NAMES_FILE), merged_names)
         size = os.path.getsize(out)
         snap_bytes = os.path.getsize(snap)
         detail = (f"{scanned} nodes scanned, {len(merged)} keys stored, "
+                  f"{len(merged_names)} names stored, "
                   f"{xfer / 1e6:.1f} MB transfer, file {size / 1024:.1f} KB, "
                   f"snapshot {snap_bytes / 1e6:.1f} MB")
         write_status(args.state_dir, "OK", detail, started,

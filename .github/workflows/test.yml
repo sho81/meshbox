@@ -54,3 +54,5 @@ jobs:
         run: python3 tests/test-f33.py mesh-keymap.py
       - name: test-f34
         run: python3 tests/test-f34.py mesh-neighbors.py
+      - name: test-f35
+        run: python3 tests/test-f35.py mesh-neighbors.py

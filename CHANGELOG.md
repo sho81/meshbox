@@ -6,6 +6,10 @@ engine comments and test file names.
 
 ## 2026-11-28
 
+- F35: **automatic node names from the map lookup** — the key refresh also
+  stores `adv_name` for known prefixes (`mesh-names-auto.json`); engine
+  name priority: auto < mesh-node-names.json < box-config node_names;
+  new `tests/test-f35.py` (7 checks), `test-f33.py`/`test-f31.py` extended
 - F33: **gzipped full-list snapshots** — the node key lookup keeps the whole
   public map list as `keymap-snapshot-YYYYMMDD-HHMM.json.gz` (was: matched
   keys only); teed during download, swapped in atomically only after

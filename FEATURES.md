@@ -407,3 +407,17 @@ copies), older ones pruned. `keymap-status.json` gained `snapshot` +
 Regression suite: `test-f33.py` (13 checks against a local HTTP fixture:
 happy path, truncated and corrupt gzip, empty array, uncompressed reply,
 pruning, dated-name format/sort). `test-f31.py` adapted to the tee signature.
+
+## F35 · Automatic node names from the map lookup — 2026-11-28
+
+The F31/F33 lookup already sees every node's advertised name (`adv_name`)
+while scanning the list — it now keeps it for the prefixes we care about in
+`<state-dir>/mesh-names-auto.json`. Name resolution priority in the engine:
+**auto names (map) < mesh-node-names.json < box-config `node_names`** — the
+manual maps still win, the auto map only fills the gaps, so previously
+"-"-only rows with a known map entry get labeled automatically. Nodes that
+are not published on the map stay nameless (nothing is invented). The
+lookup detail line gained a `names stored` count.
+
+Regression suite: `test-f35.py` (7 checks: priority chain, silent missing
+map, corrupt map warning, case normalization, table integration).
