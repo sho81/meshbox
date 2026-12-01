@@ -433,8 +433,9 @@ IPv4-less — a missing interface counts too — and past `after_min` (5) walks 
 fixed repair ladder, one step per `cooldown_min` (10): **link bounce** (`ip
 link down/up`) → **driver reload** (`modprobe -r brcmfmac_cyw`, `-r brcmfmac`,
 `-r brcmutil`, then `modprobe brcmfmac` — the chain that actually fixed the
-2026-11-29 stall) → **wifi reconnect** (`nmcli device connect`, `wpa_cli
-reassociate`). At most `max_attempts` (6) and never more than the three
+2026-11-29 stall) → **wifi reconnect** (`nmcli device connect <iface>` — the device form, so no
+profile name is needed; `wpa_cli` sits on the allowlist but the current ladder does not use it).
+At most `max_attempts` (6) and never more than the three
 steps; recovery closes the episode, resets the counters and, if something was
 actually tried, counts one `healed`.
 
@@ -460,6 +461,11 @@ its duration, then the last attempts with their exit codes; nothing at all in
 normal operation), a `net-heal …` tag in the cron ok-line, and the state file
 `<state-dir>/net-heal.json` (written atomically, attempts kept for
 `keep_min`).
+
+All three rungs have run on real hardware: level 2 was the 2026-11-29 repair itself, level 3 was
+drilled deliberately on 2026-12-01 by pre-setting `episode_attempts: 2` in a throwaway state file —
+`nmcli device connect wlan0` returned 0 and drove a full re-activation (ip-config → ip-check →
+secondaries → activated, fresh DHCP, same lease) for a few seconds of blip on a healthy link.
 
 Regression suite: `test-f36.py` (41 checks: IPv4/absent/gone detection,
 overlay thresholds and junk fallback, `{iface}` substitution, allowlist
