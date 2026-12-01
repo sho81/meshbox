@@ -27,7 +27,7 @@ of paths you can adapt.
 All tables are sortable (third click restores device order) and pre-sorted with visible
 sort indicators — the nodes table opens sorted by Last seen (freshest first). Timestamps
 tick live in the browser. The features carry stable internal
-change IDs (F1–F32) which also appear in engine comments and test file names — decoded
+change IDs (F1–F36) which also appear in engine comments and test file names — decoded
 in [FEATURES.md](FEATURES.md).
 
 One engine file can serve several boxes (F27): an optional `box-config.json`
@@ -107,6 +107,10 @@ python3 tests/test-f29.py mesh-neighbors.py
 python3 tests/test-f30.py mesh-neighbors.py
 python3 tests/test-f31.py mesh-neighbors.py
 python3 tests/test-f32.py mesh-neighbors.py
+python3 tests/test-f33.py mesh-keymap.py
+python3 tests/test-f34.py mesh-neighbors.py
+python3 tests/test-f35.py mesh-neighbors.py
+python3 tests/test-f36.py mesh-neighbors.py
 ```
 
 All suites run on every push via GitHub Actions (`.github/workflows/test.yml`).

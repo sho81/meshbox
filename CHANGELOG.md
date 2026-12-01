@@ -4,6 +4,23 @@ Deploy log by date. Feature-by-feature documentation lives in
 [FEATURES.md](FEATURES.md); the F-numbers there are the same IDs you find in
 engine comments and test file names.
 
+## 2026-11-30
+
+- F36: **network self-heal** — the cron engine now acts on the F26 snapshot instead of only
+  displaying it: the tracked interface (`net_heal.iface`, default `wlan0`) counts as down while it
+  carries no IPv4 (a missing interface counts too), and after 5 minutes it walks a fixed repair
+  ladder — link bounce → brcmfmac driver reload → NetworkManager reconnect — one step per 10
+  minutes, max 6 attempts and never beyond the ladder. The reload removes both chip flavour
+  modules (`brcmfmac_cyw` on the Pi 3B+, `brcmfmac_wcc` on the Pi 4B) before `brcmfmac`/`brcmutil`
+  — each holds the reference — and `modprobe brcmfmac` pulls the right flavour back. Repair commands go through `sudo -n` with an
+  **absolute path** and an **allowlist** (`ip`, `modprobe`, `nmcli`, `wpa_cli`, `sleep`); the ladder
+  is fixed in the engine, `box-config.json` (`net_heal`) only retunes thresholds and `"iface": ""`
+  disables the feature. An unreadable `ip -j` snapshot is never repaired on. Bookkeeping in
+  `<state-dir>/net-heal.json`, a note under the network table (red outage + attempts), and a
+  `net-heal …` tag in the ok-line. Trigger: the 2026-11-29 stall of `wlan0` (brcmfmac stopped
+  answering after the AP moved to a DFS channel — 26 h without IPv4 while the page kept showing it);
+  new `tests/test-f36.py` (41 checks)
+
 ## 2026-11-28
 
 - F35: **automatic node names from the map lookup** — the key refresh also

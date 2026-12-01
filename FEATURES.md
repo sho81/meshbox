@@ -1,4 +1,4 @@
-# Feature history (F1–F32)
+# Feature history (F1–F36)
 
 F-numbers are stable internal change IDs. They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -421,3 +421,48 @@ lookup detail line gained a `names stored` count.
 
 Regression suite: `test-f35.py` (7 checks: priority chain, silent missing
 map, corrupt map warning, case normalization, table integration).
+
+## F36 · Network self-heal — 2026-11-30
+
+The F26 network table shows an interface without an IPv4, but on 2026-11-29
+it did that for 26 hours while nothing reacted (the brcmfmac chip stalled
+after the router steered the AP onto a DFS channel; NetworkManager never
+retried). F36 makes the engine act on the same snapshot: it counts the cron
+minutes the tracked interface (`net_heal.iface`, default `wlan0`) stays
+IPv4-less — a missing interface counts too — and past `after_min` (5) walks a
+fixed repair ladder, one step per `cooldown_min` (10): **link bounce** (`ip
+link down/up`) → **driver reload** (`modprobe -r brcmfmac_cyw`, `-r brcmfmac`,
+`-r brcmutil`, then `modprobe brcmfmac` — the chain that actually fixed the
+2026-11-29 stall) → **wifi reconnect** (`nmcli device connect`, `wpa_cli
+reassociate`). At most `max_attempts` (6) and never more than the three
+steps; recovery closes the episode, resets the counters and, if something was
+actually tried, counts one `healed`.
+
+Privilege is deliberately narrow: repair argvs are executed as `sudo -n
+<absolute path> …`, the binary must be on an allowlist (`ip`, `modprobe`,
+`nmcli`, `wpa_cli`, `sleep`) resolved under `/usr/sbin:/usr/bin:/sbin:/bin`
+(sudo runs with `secure_path`), and `sleep` happens in-process. The ladder is
+fixed in the engine — `box-config.json` may only retune the thresholds and can
+switch the feature off with `"iface": ""` — which is what the wired second box does
+(raspi-sdr runs on eth0 and keeps its `wlan0` administratively down; the ladder is
+WLAN-specific, so the feature is off there instead of bouncing the only uplink cable).
+
+Step 2 removes both brcmfmac chip flavours before the core: `brcmfmac_cyw` (Pi 3B+ of
+DK0MAV) and `brcmfmac_wcc` (Pi 4B of raspi-sdr), then `brcmfmac` and `brcmutil`. Each
+flavour holds the reference, so `modprobe -r brcmfmac` alone fails with "Module brcmfmac is
+in use"; and because modprobe also drops now-unused dependencies, a flavour removal always
+takes the whole chain with it — that is the WLAN interface disappearing for a moment. Reloading
+is one command: `modprobe brcmfmac` brings back the flavour matching the hardware (verified on
+both boxes).
+
+Visible on both outputs: a note under the network table (outage in red with
+its duration, then the last attempts with their exit codes; nothing at all in
+normal operation), a `net-heal …` tag in the cron ok-line, and the state file
+`<state-dir>/net-heal.json` (written atomically, attempts kept for
+`keep_min`).
+
+Regression suite: `test-f36.py` (41 checks: IPv4/absent/gone detection,
+overlay thresholds and junk fallback, `{iface}` substitution, allowlist
+rejection, `sudo -n` + absolute path, counting/cooldown/escalation/ladder
+exhaustion, recovery bookkeeping, stale and corrupt state files, broken
+iproute2 guard, note + ok-line rendering, section order, ladder safety).

@@ -41,7 +41,8 @@ Outputs (written directly; files must exist with write permission for user db4sj
     /var/www/html/neighbors.html   HTML page embedded into index.html:
         merged neighbor table, PiUPS+ power section (electrical values + status),
         USB serial device table, network interfaces table (F26: state + all
-        IPv4/IPv6 addresses with scope/lease labels from iproute2 JSON),
+        IPv4/IPv6 addresses with scope/lease labels from iproute2 JSON, F36: the
+        self-heal note under it when an interface stays IPv4-less),
         clock/NTP status, temperatures table (F25: the
         SoC sensor via thermal sysfs with vcgencmd fallback + permanent
         absolute min/max in temps-ever.json).
@@ -110,8 +111,12 @@ HTML_OUT = os.path.join(WWW_DIR, "neighbors.html")
 #     "ports_glob": "/dev/ttyACM*",
 #     "www_dir": "/var/www/mesh",
 #     "bar_min": -20.0, "bar_max": 8.0,   (F30: SNR bar scale, see snr_bar)
-#     "node_names": { "AABB0011": "Some Node", ... } }   (F29: manual key ->
+#     "node_names": { "AABB0011": "Some Node", ... },   (F29: manual key ->
 #         display-name map, merged over mesh-node-names.json; config wins)
+#     "net_heal": { "iface": "wlan0", "after_min": 5, "cooldown_min": 10,
+#                   "max_attempts": 6, "keep_min": 1440 } }  (F36: network
+#         self-heal tuning; "iface": "" switches it off, and no overlay key can
+#         add commands - the repair ladder is fixed in the engine)
 BOX_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "box-config.json")
 
@@ -187,6 +192,9 @@ AUTO_NAMES_FILE = os.path.join(STATE_DIR, "mesh-names-auto.json")
 PORTS_FILE = os.path.join(STATE_DIR, "ports.json")
 USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 TEMPS_STATE_FILE = os.path.join(STATE_DIR, "temps-ever.json")
+# F36: outage/outcome history of the network self-heal (episode counters + the last
+# attempts with their exit codes). Reset = delete the file.
+NET_HEAL_STATE_FILE = os.path.join(STATE_DIR, "net-heal.json")
 
 # F25: temperature sources. Primary are the kernel thermal zones (millidegrees
 # in sysfs); vcgencmd measure_temp is the fallback reader for the same SoC
@@ -197,6 +205,67 @@ VCGENCMD = "/usr/bin/vcgencmd"
 # F26: network interface snapshot via iproute2 JSON (`ip -j addr show` +
 # `ip -j route show`, one read each per run).
 IP_CMD = "/usr/sbin/ip"
+
+# F36: network self-heal (functions further down in this file). Trigger was the
+# 2026-11-29 incident: the router steered wlan0 to a DFS channel, the association
+# was rejected and the WLAN chip (brcmfmac) lost its scan capability - wlan0 stayed
+# administratively up but never got an IPv4 back for 26 h, and NetworkManager never
+# retried because every scan came back dead (`brcmf_cfg80211_scan: scan error
+# (-52)`). F26 only showed that symptom; F36 acts inside the same cron-minute loop
+# as the USB watchdog: after NET_HEAL["after_min"] consecutive minutes without an
+# IPv4 on the tracked interface it runs one ladder step, waits cooldown_min, and
+# stops after max_attempts until the link is back (then the episode resets).
+NET_HEAL_DEFAULTS = {
+    "iface": "wlan0",       # tracked interface ("" = feature off)
+    "after_min": 5,         # consecutive minutes without IPv4 before acting
+    "cooldown_min": 10,     # minutes between two attempts
+    "max_attempts": 6,      # attempts per outage episode (then wait for the link)
+    "keep_min": 1440,       # how long attempts stay visible on the page
+}
+# F36: the repair ladder. "{iface}" in every argument is replaced by the tracked
+# interface name. Only these binaries are ever executed, always through `sudo -n`
+# (this box runs the engine as db4sjp with passwordless sudo), and the ladder itself
+# is fixed in this file - box-config.json can turn the feature off or retune the
+# thresholds, but can never add commands or arguments.
+NET_HEAL_LADDER = (
+    # step 1: cheap link bounce - enough when only the supplicant gave up
+    ("link bounce",
+     [["ip", "link", "set", "{iface}", "down"], ["sleep", "3"],
+      ["ip", "link", "set", "{iface}", "up"]]),
+    # step 2: the one that fixed 2026-11-29 - full driver reload. brcmfmac cannot go
+    # on its own: the chip flavour module holds the reference (brcmfmac_cyw on the Pi
+    # 3B+ of DK0MAV, brcmfmac_wcc on the Pi 4B of raspi-sdr - both verified live), so
+    # the whole chain leaves and comes back. Removing a flavour that is not loaded is
+    # a plain no-op (rc 0), and `modprobe brcmfmac` pulls the right flavour back in.
+    # eth0/Hamnet is untouched: the operator keeps SSH while this runs.
+    ("driver reload",
+     [["ip", "link", "set", "{iface}", "down"],
+      ["modprobe", "-r", "brcmfmac_cyw"], ["modprobe", "-r", "brcmfmac_wcc"],
+      ["modprobe", "-r", "brcmfmac"], ["modprobe", "-r", "brcmutil"],
+      ["modprobe", "brcmfmac"], ["sleep", "5"],
+      ["ip", "link", "set", "{iface}", "up"]]),
+    # step 3: the reload healed the chip but NetworkManager stayed idle (that is
+    # exactly what it did on 2026-11-29) - ask it for the best known connection.
+    ("wifi reconnect",
+     [["nmcli", "device", "connect", "{iface}"], ["sleep", "8"]]),
+)
+# F36: only these binaries may be executed; "sleep" runs in-process.
+NET_HEAL_ALLOWED = ("ip", "modprobe", "nmcli", "wpa_cli", "sleep")
+NET_HEAL_TOOL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
+# F36: self-heal tuning. Overlay key "net_heal" (numbers + interface name only, no
+# commands - the repair ladder above is fixed in this file). "iface": "" turns the
+# whole feature off, which is what a box without that interface (or an operator who
+# wants no privileged commands in the cron job) sets. Junk values fall back to the
+# defaults; NET_HEAL_LADDER is never touched by configuration.
+_NET_HEAL = _BOX.get("net_heal") if isinstance(_BOX.get("net_heal"), dict) else {}
+NET_HEAL = dict(NET_HEAL_DEFAULTS)
+if isinstance(_NET_HEAL.get("iface"), str):
+    NET_HEAL["iface"] = _NET_HEAL["iface"]
+for _hk, _hmin in (("after_min", 1), ("cooldown_min", 1), ("max_attempts", 1),
+                   ("keep_min", 5)):
+    _hv = _NET_HEAL.get(_hk)
+    NET_HEAL[_hk] = (int(_hv) if isinstance(_hv, int) and not isinstance(_hv, bool)
+                     and _hv >= _hmin else NET_HEAL_DEFAULTS[_hk])
 
 # Time sync: a MeshCore device clock lagging the Pi by more than this gets
 # "time <epoch>" pushed to it (forward moves only — the console refuses them).
@@ -1805,6 +1874,244 @@ def render_network_html(nets):
             + footer + "</p>")
 
 
+# ============================================================================
+# Network self-heal (F36)
+#
+# The counter-question to the F26 snapshot: that table showed an interface without
+# an IPv4 for 26 h on 2026-11-29 while nothing reacted. So this counts the minutes
+# an interface stays IPv4-less and, past the threshold, walks a fixed ladder of
+# repair steps (link bounce -> driver reload -> NM reconnect), one step per
+# cooldown window. Everything it does lands in net-heal.json, under the network
+# table and in the log's ok-line - whoever opens the page the next morning sees
+# both the outage and what was tried.
+# ============================================================================
+
+def net_iface_has_v4(nets, iface):
+    """F36: True when the tracked interface is present and carries an IPv4.
+
+    A missing interface counts as down too - a driver that vanished (mid-reload,
+    dead hardware) has no IPv4 either."""
+    for d in (nets or {}).get("ifaces") or []:
+        if d.get("iface") == iface:
+            return bool(d.get("v4"))
+    return False
+
+
+def load_net_heal_state(path=NET_HEAL_STATE_FILE):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_net_heal_state(state, path=NET_HEAL_STATE_FILE):
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=1)
+        os.replace(tmp, path)              # atomic, as in save_usb_state
+    except OSError as e:
+        log(f"warning: could not write {path}: {e}")
+
+
+def _net_heal_tool(name):
+    """Absolute path of an allowed helper (sudo runs with secure_path)."""
+    for d in NET_HEAL_TOOL_DIRS:
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def run_privileged(argv, timeout=25):
+    """F36: run one ladder command as root. Returns its exit code, or a marker:
+    -1 rejected (not allowlisted / bad argv), -2 binary not found, -3 start failed.
+
+    Never raises - a repair step must not take the cron run down with it."""
+    if not argv or not all(isinstance(a, str) for a in argv):
+        return -1
+    base = argv[0]
+    if base == "sleep":
+        try:
+            secs = float(argv[1]) if len(argv) > 1 else 1.0
+        except ValueError:
+            return -1
+        time.sleep(max(0.0, min(secs, 30.0)))
+        return 0
+    if base not in NET_HEAL_ALLOWED:
+        log(f"warning: net-heal: refusing '{base}' (not one of "
+            f"{', '.join(NET_HEAL_ALLOWED)})")
+        return -1
+    tool = _net_heal_tool(base)
+    if tool is None:
+        log(f"warning: net-heal: '{base}' not found in "
+            f"{':'.join(NET_HEAL_TOOL_DIRS)}")
+        return -2
+    try:
+        res = subprocess.run(["sudo", "-n", tool] + argv[1:], capture_output=True,
+                             text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"warning: net-heal: '{' '.join(argv)}' could not run: {e}")
+        return -3
+    if res.returncode:
+        log(f"warning: net-heal: '{' '.join(argv)}' rc={res.returncode}: "
+            f"{(res.stderr or res.stdout or '').strip()[:160]}")
+    return res.returncode
+
+
+def net_heal_cmds(step, iface):
+    """F36: argv list for one ladder step, '{iface}' filled in."""
+    out = []
+    for argv in (step[1] if isinstance(step, tuple) else []):
+        if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):
+            out.append([a.replace("{iface}", iface) for a in argv])
+    return out
+
+
+def net_self_heal(nets, now_utc, cfg=None, runner=None, path=NET_HEAL_STATE_FILE):
+    """One cron-minute pass of the F36 watchdog. Returns the state dict, or None
+    when the feature is switched off (then nothing is read, run or written).
+
+    Counting is per cron-minute (the engine runs once a minute). A streak of
+    cfg["after_min"] minutes without IPv4 opens an episode; each episode escalates
+    through NET_HEAL_LADDER, one step per cfg["cooldown_min"] minutes, at most
+    cfg["max_attempts"] steps. Recovery closes the episode and resets the counters;
+    attempts stay in the state file for cfg["keep_min"] minutes."""
+    cfg = cfg or NET_HEAL
+    iface = cfg.get("iface") or ""
+    if not iface:
+        return None
+    runner = runner or run_privileged
+    if not (nets or {}).get("ifaces"):
+        # iproute2 unreadable -> the snapshot says nothing about IPv4. Neither
+        # count nor repair on a broken measurement (that would reload a healthy
+        # driver just because `ip` failed); keep the persisted state untouched.
+        return load_net_heal_state(path) or None
+    st = load_net_heal_state(path)
+    if st.get("iface") not in (None, iface):
+        st = {}                       # tracked interface changed -> start fresh
+    # counters always exist in the written file, so the page/state never guess
+    for _k in ("down_runs", "episode", "episode_attempts", "healed"):
+        if not isinstance(st.get(_k), int):
+            st[_k] = 0
+    now_epoch = int(now_utc.timestamp())
+    now_iso = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+    keep_s = int(cfg.get("keep_min") or 0) * 60
+    attempts = [a for a in (st.get("attempts") or [])
+                if isinstance(a, dict) and isinstance(a.get("at_epoch"), int)
+                and now_epoch - a["at_epoch"] <= keep_s][-20:]
+
+    if net_iface_has_v4(nets, iface):
+        if int(st.get("down_runs") or 0):
+            # back online: close the episode; count it as healed only if we acted
+            down_for = now_epoch - int(st.get("down_since_epoch") or now_epoch)
+            st["recovered_at"] = now_iso
+            st["down_last_s"] = max(0, down_for)
+            if int(st.get("episode_attempts") or 0):
+                st["healed"] = int(st.get("healed") or 0) + 1
+                log(f"net-heal: {iface} has its IPv4 back after {down_for} s "
+                    f"({st['episode_attempts']} attempt(s))")
+        st["down_runs"] = 0
+        st["down_since"] = None
+        st["down_since_epoch"] = None
+        st["episode_attempts"] = 0
+    else:
+        runs = int(st.get("down_runs") or 0) + 1
+        if runs == 1:
+            st["episode"] = int(st.get("episode") or 0) + 1
+            st["down_since"] = now_iso
+            st["down_since_epoch"] = now_epoch
+            st["episode_attempts"] = 0
+        st["down_runs"] = runs
+        done = int(st.get("episode_attempts") or 0)
+        last_at = attempts[-1].get("at_epoch") if attempts else None
+        ready = (runs >= int(cfg.get("after_min") or 1)
+                 and done < int(cfg.get("max_attempts") or 0)
+                 and done < len(NET_HEAL_LADDER)
+                 and (last_at is None
+                      or now_epoch - int(last_at) >= int(cfg.get("cooldown_min") or 1) * 60))
+        if ready:
+            step = NET_HEAL_LADDER[done]
+            rcs = [runner(argv) for argv in net_heal_cmds(step, iface)]
+            ok = bool(rcs) and all(rc == 0 for rc in rcs)
+            attempts.append({"at": now_iso, "at_epoch": now_epoch,
+                             "episode": int(st.get("episode") or 0), "step": done + 1,
+                             "label": str(step[0]), "rcs": rcs, "ok": ok})
+            st["episode_attempts"] = done + 1
+            log(f"net-heal: {iface} without IPv4 for {runs} min -> step {done + 1} "
+                f"'{step[0]}' rcs={rcs}")
+    st["attempts"] = attempts
+    st["iface"] = iface
+    st["updated"] = now_iso
+    save_net_heal_state(st, path)
+    return st
+
+
+def _net_heal_recent(st, now_utc, cfg=None):
+    """F36: attempts still worth showing (inside the keep window)."""
+    cfg = cfg or NET_HEAL
+    cutoff = int(now_utc.timestamp()) - int(cfg.get("keep_min") or 0) * 60
+    return [a for a in (st or {}).get("attempts") or []
+            if isinstance(a, dict) and isinstance(a.get("at_epoch"), int)
+            and a["at_epoch"] >= cutoff]
+
+
+def net_heal_tag(st, now_utc, cfg=None):
+    """F36: short ok-line tag, or None when there is nothing to report."""
+    if not st:
+        return None
+    iface = st.get("iface") or "?"
+    runs = int(st.get("down_runs") or 0)
+    recent = _net_heal_recent(st, now_utc, cfg)
+    if not runs and not recent:
+        return None
+    last = recent[-1] if recent else None
+    act = ""
+    if last:
+        act = (" " if last.get("ok") else " FAILED ") + str(last.get("label", "?"))
+        if not last.get("ok"):
+            act += " rc=" + "/".join(str(r) for r in last.get("rcs") or [])
+    if runs:
+        return f"net-heal {iface} down {runs} min{act}"
+    return f"net-heal {iface} recovered {int(st.get('down_last_s') or 0)} s{act}"
+
+
+def render_net_heal_html(st, now_utc, cfg=None):
+    """F36: note under the network table - the outage in red while it lasts, then
+    what was attempted. Empty when healthy and nothing happened, so a normal box
+    shows no clutter."""
+    if not st:
+        return ""
+    iface = st.get("iface") or "?"
+    runs = int(st.get("down_runs") or 0)
+    recent = _net_heal_recent(st, now_utc, cfg)
+    if not runs and not recent:
+        return ""
+    bits = []
+    if runs:
+        dur = ""
+        if isinstance(st.get("down_since_epoch"), int):
+            dur = f" ({humanize_secs(int(now_utc.timestamp()) - st['down_since_epoch'])})"
+        bits.append('<b style="color:#c33">' + htmllib.escape(iface) + ": no IPv4 since "
+                    + htmllib.escape(str(st.get("down_since") or "?"))
+                    + htmllib.escape(dur) + "</b>")
+    elif st.get("recovered_at"):
+        bits.append(htmllib.escape(iface) + ": IPv4 loss for "
+                    + htmllib.escape(humanize_secs(int(st.get("down_last_s") or 0)))
+                    + ", recovered " + htmllib.escape(str(st["recovered_at"])))
+    for a in recent[-3:]:
+        state = "ok" if a.get("ok") else "rc " + "/".join(str(r) for r in a.get("rcs") or [])
+        bits.append("self-heal #" + str(a.get("step", "?")) + " "
+                    + htmllib.escape(str(a.get("label", "?")))
+                    + " @ " + htmllib.escape(str(a.get("at", "?"))) + " &rarr; "
+                    + htmllib.escape(state))
+    color = "#c33" if runs else "#575"
+    return ('\n<p style="font-size:11px;color:' + color + ';margin:4px 0 0">'
+            + " &middot; ".join(bits) + "</p>")
+
+
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2167,7 +2474,7 @@ def build_merged_table(rows, state, now_utc):
 
 def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp=None,
                ups=None, wd_devices=None, storages=None, temps=None, temps_ever=None,
-               nets=None, meshcom_ever=None, meshcom_fresh=None):
+               nets=None, net_heal=None, meshcom_ever=None, meshcom_fresh=None):
     if nodes_ever is not None:
         table = build_merged_table(rows, nodes_ever, now_utc)
     else:
@@ -2190,7 +2497,8 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
                         + render_usb_watchdog_html(wd_devices, now_utc))
     # F26: how to reach the box — between watchdog and storage (user spec 2026-11-21).
     if nets is not None:
-        sections.append("<h3>Network interfaces</h3>\n" + render_network_html(nets))
+        sections.append("<h3>Network interfaces</h3>\n" + render_network_html(nets)
+                        + render_net_heal_html(net_heal, now_utc))
     # F19: physical storage (sd*) with size/usage/mounts — between watchdog and clock.
     if storages is not None:
         sections.append("<h3>Storage</h3>\n" + render_storage_html(storages))
@@ -2298,6 +2606,9 @@ def main():
     temps_ever = update_temps_ever(temps, now_utc)
     # F26: live network interface snapshot (iproute2 JSON; no state file).
     nets = network_info()
+    # F36: the same snapshot drives a watchdog - a tracked interface that stays
+    # IPv4-less gets repaired, not just displayed (net-heal.json keeps the record).
+    net_heal = net_self_heal(nets, now_utc)
 
     cores = [p for p in infos if p["role"] == "meshcore"]
     if len(cores) > 1:
@@ -2320,7 +2631,7 @@ def main():
     nodes_ever = update_nodes_ever(rows, now_utc)
     write_html(rows, now_utc, nodes_ever, usb_infos=infos, src_port=src_port, ntp=ntp,
                ups=ups, wd_devices=wd_devices, storages=storages,
-               temps=temps, temps_ever=temps_ever, nets=nets,
+               temps=temps, temps_ever=temps_ever, nets=nets, net_heal=net_heal,
                meshcom_ever=meshcom_ever, meshcom_fresh=meshcom_fresh)
     def _role_tag(p):
         return p["role"] + ("(stale)" if p.get("stale") else "")
@@ -2345,11 +2656,14 @@ def main():
             + (f"/{d['v4'][0]['addr']}" if d["v4"] else "") for d in nets["ifaces"])
     else:
         net_tag = "net none (iproute2 unreadable)"
+    # F36: only shows up when something is down or was repaired recently.
+    heal_tag = net_heal_tag(net_heal, now_utc)
     log(f"ok: {roles}; {len(entries)} raw entries -> {len(rows)} unique node(s); "
         f"{len(nodes_ever)} node(s) in all-nodes-ever state; wrote {HTML_OUT}; "
         + (f"{len(meshcom_ever)} meshcom station(s) ever; "
            if meshcom_ever is not None else "")
-        + f"{piups_tag}; {wd_tag}; {temps_tag}; {net_tag}")
+        + f"{piups_tag}; {wd_tag}; {temps_tag}; {net_tag}"
+        + (f"; {heal_tag}" if heal_tag else ""))
     return 0 if core is not None else 1
 
 
