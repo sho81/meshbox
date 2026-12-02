@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
 """F22 checks — atomic publish of neighbors.html (tmp + os.replace).
 
 Run:  python3 test-f22.py [engine-path]

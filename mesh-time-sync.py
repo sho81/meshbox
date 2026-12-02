@@ -1,6 +1,5 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MIT
-# SPDX-License-Identifier: MIT
 """mesh-time-sync — manual time sync for raspi-mesh (F13, F24).
 
 A tiny HTTP service bound to loopback only. nginx proxies /settime to it, so

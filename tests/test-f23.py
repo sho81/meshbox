@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
 """F23 checks — log() output is sanitized to printable ASCII.
 
 Run:  python3 test-f23.py [engine-path]
