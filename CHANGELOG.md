@@ -4,6 +4,105 @@ Deploy log by date. Feature-by-feature documentation lives in
 [FEATURES.md](FEATURES.md); the F-numbers there are the same IDs you find in
 engine comments and test file names.
 
+## 2026-12-02
+
+- F37: **reboot policy** — first run on DK0MAV, and the first run taught more than
+  the plan did. The engine now reboots the box for a pending kernel inside a
+  maintenance window (`Sun 03:15` UTC, 90 min tolerance) and can end the F36 ladder
+  with a fourth rung; gates (battery `U_Bat ≥ 3800 mV`, SoC ≤ 70 °C, `/` ≥ 150 MB,
+  piups log ≤ 120 s, tracked interface with IPv4, no self-heal episode running) and
+  a budget (1 reboot per 7 d, ≥ 20 h apart, 1 per episode) decide, `dry_run: true`
+  ships by default. `reboot.json` + `reboot-marker.json` make every reboot
+  accountable, an unmarked boot is shown as *unexpected boot*. Hard rule on this
+  box, enforced in sudoers / engine / CI: **never a shutdown, only a reboot**
+  (`Pi 3 B+` has no WoL and the PiUSV+ has no wake register). New
+  `deploy/sudoers-meshbox-no-shutdown`, new `tests/test-f37.py`, engine, `README.md`
+  and `FEATURES.md` updated.
+- F37 drill (window moved to +2 min, engine rebooted itself on purpose): the box
+  came back **and rebooted again at every boot**, one cycle every ~45 s, until it
+  answered on no path. The engine log settles the blame: it issued **one** reboot
+  (`reboot: now (policy)`, 15:53:08 UTC) and paired the boot after it correctly
+  (`policy boot detected`, pending kernel cleared); every later boot ran a single
+  pass and requested nothing. **The loop was the F37 hardening, not the engine** —
+  the panic sysctl file left `/etc/sysctl.d` at 15:55:48 UTC, boots after that
+  still reset with `kernel.panic = 0`, and the storm ended ~20 s after `watchdog`
+  was stopped and masked (16:07:31 UTC, last storm boot logged 16:07:10). The
+  watchdog service drove those resets; which condition inside it fired is not
+  proven. The boot journal is no help for a storm like this: without an RTC
+  every boot starts on a stale clock and journald merged all those boots into
+  one entry.
+- Engine bugs found in the review afterwards — all real, none of them the cause
+  of this loop, all covered now: the **budget entry was saved after
+  `systemctl reboot`** and the shutdown killed the process before that write (t35);
+  there was **no guard against a reboot that changed nothing**, so a boot still
+  running the old kernel now blocks further reboots with *needs a human* (t36,
+  t37); a dry-run used to leave an attempt behind (t38); boot pairing used
+  `now - uptime`, which is meaningless before the first time sync (t40).
+- F37 prerequisite learned from the same drill: the box answered under a different
+  address afterwards (`192.168.2.195` → `192.168.2.24`), so both access paths were
+  gone at once. `reboot.reserved_v4` is now a hard gate — policy blocks and
+  `reboot_execute()` refuses without it (t39). Before F37 goes live on DK0MAV:
+  DHCP reservation `B8:27:EB:BF:34:8D` → `192.168.2.195` at the router
+  (with DH8GHH/DG3AKE), then `reserved_v4` in `box-config.json`.
+- Rollback of the F37 hardening on DK0MAV the same day: `kernel.panic_on_oops=1`
+  (sysctl file → `/root/95-meshbox-panic.conf.disabled`) and the BCM2835 watchdog
+  (`systemctl stop/disable/mask watchdog`, `/etc/watchdog.conf` →
+  `/root/f37-off/`) are off again; `kernel.panic=0`, `kernel.panic_on_oops=0` and
+  `watchdog` masked are the verified state now. Both artifacts stay mirrored in
+  `deploy/` with the caveat written into them: the same switches that recover a
+  lockup also turn a busy boot into a reset, and a reset costs a box on battery a
+  DHCP round it may not win. The sudoers deny-rule stays in place.
+- Recovery after the storm: the box was unreachable from 16:07 UTC and came back
+  on its own at 18:16 UTC, since then stable on `192.168.2.195` (wlan0 profile
+  *Curiosity*), dashboard 200, cron healthy, `U_Bat` 4215 mV / `U_Ext` 13.0 V /
+  `throttled=0x0`. The fixed engine (`6b5c4bf6…`, previous `7429f11f…` kept as
+  `.bak-20261202-f37b`) is installed with F37 off (`enable: false`,
+  `dry_run: true`, window `Sun 03:15`, `reserved_v4` preset). Open finding from
+  the same logs: the mc2 node list went from 1 raw entry to 0 at 15:54 and is
+  still empty — the mesh side needs a look independent of F37. (Closed the same
+  evening: the list repopulated, `1 raw entry` since ~20:45 UTC.)
+- Why the box was gone for 2 h 09 min, settled by the user the same evening: the
+  box had been **moved twice that day and was unpowered both times**. The PiUSV+
+  forensic log on the USB stick and the engine log show the same gap, and the
+  clock at the 18:16 boot started from the last written time (16:07 UTC) — a
+  power gap, not a network gap, and no battery/protection suspicion needed.
+- F38: **header facts block + "Next reboot …" line** — the page answered "when did
+  this box boot?" but never "when will it reboot?", which during the storm above
+  made it impossible to see from the dashboard whether the policy was armed,
+  blocked or off. The header is now one small table (MeshCore / MeshCom identity,
+  `Started`, `Updated`, `Next reboot`) in the same look as the sections below it,
+  and the new line uses the `Started` format: `2026-12-13 03:15 UTC (in 3 d 5 h)`,
+  `not planned (no kernel pending)`, `not planned (policy off)`,
+  `held: U_Bat 3712 mV < 3800 mV`, `needs a human (a reboot for this kernel
+  changed nothing)`. It is rendered whenever a state can be read — so a disabled
+  policy is visible as disabled instead of invisible. The Reboot policy section
+  became a facts table too, and the boots the engine saw are a sortable table
+  (`When | Kind | Reason | rc | Boot started`) with the unexpected ones in red.
+  New `tests/test-f38.py` (33 checks).
+- F39: **boot guard + journal hardening** — the storm's second lesson: with
+  `reboot.enable=false` not even the engine noticed thirteen resets in thirteen
+  minutes, and journald stayed silent about the boots that died — the real
+  cause: Raspberry Pi OS ships `Storage=volatile`, the journal lived in RAM and
+  died with every boot, sync interval was only half the story. The engine now keeps a boot history every cron minute, armed or not
+  (`boot-history.json`, fsynced, durations from `/proc/uptime` — no RTC maths),
+  and three boots within 20 min of boot time write `rescue.lock`: F37 refuses
+  every reboot (`-6`), the F36 ladder's fourth rung too, and the header says
+  `needs a human (boot storm: rescue lock in place)`. Out: delete the lock (the
+  decision holds until a *new* short boot) or auto-clear after 120 quiet
+  minutes — a relocation is not a fault. Journal stays on the card but syncs
+  every 30 s, uncompressed, capped 64 M (`deploy/journald-10-meshbox.conf`);
+  new `boot-journal-snapshot.py` + unit archives the previous boot's journal and
+  a boot counter on the USB stick; stick mount moves to `data=ordered`
+  (`etc-fstab`, drop-in). Watchdog/`panic_on_oops` hardening deliberately
+  deferred until a measured return-to-service drill. New `tests/test-f39.py`
+  (51 checks).
+- Test harness, found while checking whether "CI green" meant anything: three
+  suites (`test-f33`, `test-f34`, `test-f35`) printed `FAIL …` but exited 0, and
+  one of them had a failing check — a bare hex MAC was shown as `44:1b:…`
+  instead of the colon form the F34 tooltip promises (`serial_cell_html` now
+  upper-cases the normalized MAC). All suites now return a nonzero exit code
+  when a check failed, so a printed failure really turns the build red.
+
 ## 2026-11-30
 
 - F36: **network self-heal** — the cron engine now acts on the F26 snapshot instead of only

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""F18 checks — "Started <boot time> (... ago)" uptime line above the Updated line.
+"""F18 checks — "Started <boot time> (... ago)" uptime line above the Updated line
+(F38: these two lines are rows of the header facts table now, the ticker contract
+meta tags + spans is unchanged).
 
 Run:  python3 test-f18.py [engine-path]     (default: ./mesh-neighbors.py)
 
@@ -7,7 +9,7 @@ Covers:
   t1  boot_time_utc from a synthetic /proc/uptime (exact value + ISO string)
   t2  boot_time_utc fallback to /proc/stat btime when /proc/uptime is unreadable
   t3  boot_time_utc -> None when neither source is readable
-  t4  write_html end-to-end with fixed clock: started meta tag, line order
+  t4  write_html end-to-end with fixed clock: started meta tag, row order
       (Started above Updated), both spans present, updated meta unchanged
   t5  all-sections regression render (F19 section order — Storage between watchdog
       and clock, superseding F14 — + F18 lines coexist)
@@ -148,12 +150,15 @@ page, _ = render(f"{UP_90061} 180122", nodes_ever=NODES_EVER)
 
 check("t4 started meta tag", f'<meta name="started" content="{BOOT_T1.isoformat(timespec="seconds")}">' in page)
 check("t4 updated meta unchanged", f'<meta name="updated" content="{NOW_ISO}">' in page)
-i_started = page.find('<div class="sub">Started <span id="started"></span></div>')
-i_updated = page.find('<div class="sub">Updated <span id="upd"></span></div>')
-check("t4 Started line present", i_started != -1)
-check("t4 Updated line present", i_updated != -1)
+i_started = page.find('<tr><th>Started</th><td><span id="started"></span></td></tr>')
+i_updated = page.find('<tr><th>Updated</th><td><span id="upd"></span></td></tr>')
+check("t4 Started row present", i_started != -1)
+check("t4 Updated row present", i_updated != -1)
 check("t4 Started above Updated", 0 <= i_started < i_updated, f"{i_started} vs {i_updated}")
-check("t4 exactly two sub lines", page.count('<div class="sub">') == 2)
+check("t4 header table holds Started, Updated and Next reboot - no loose sub lines",
+      page.count('<tr><th>Started</th>') == 1 and page.count('<tr><th>Updated</th>') == 1
+      and page.count('<tr><th>Next reboot</th>') == 1
+      and '<div class="sub">' not in page)
 
 # t5: all five sections render in F19 order (F14 superseded by the Storage insertion)
 STORAGES = [
@@ -170,8 +175,8 @@ order = [page5.find(h) for h in ("<h3>USB serial devices</h3>", "<h3>USB device 
 check("t5 all sections present", all(i != -1 for i in order), str(order))
 check("t5 F19 section order kept (Storage between watchdog and clock)",
       order == sorted(order) and len(set(order)) == 5, str(order))
-i_s = page5.find('<div class="sub">Started')
-i_u = page5.find('<div class="sub">Updated')
+i_s = page5.find('<tr><th>Started</th>')
+i_u = page5.find('<tr><th>Updated</th>')
 check("t5 Started above Updated (all sections)", 0 <= i_s < i_u)
 # The full page also carries the F13/F24 manual-sync handler script and SORT_JS —
 # extraction must still find the ticker IIFE (regression guard: a naive "first

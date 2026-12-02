@@ -16,6 +16,7 @@ of paths you can adapt.
 
 | Section | Content |
 |---|---|
+| **Header facts** | one small table under the station name: MeshCore identity + frequency, MeshCom identity + frequency, `Started` (system boot, live "ago"), `Updated`, and `Next reboot` — the same date format, either `2026-12-13 03:15 UTC (in 3 d 5 h)` or `not planned (no kernel pending)` / `not planned (policy off)` / `held: …` / `needs a human (…)` |
 | **Neighbors** | merged table of every node ever heard: key prefix, name (deep-linked to the official MeshCore map when the full key is known), last seen (d/h/m), live SNR (with an 8-step signal-stair glyph), best/worst SNR, sightings. All-nodes-ever history survives reboots via a small JSON state file |
 | **MeshCom Neighbors** | second table for the 433 cm MeshCom side, from the device's `--mheard` console reply: station (GW badge), last heard, live SNR (stairs), best/worst, sightings — kept as an all-stations-ever state file because the device itself only remembers 12 hours |
 | **USB serial devices** | every `/dev/ttyUSB*` probed and classified (MeshCore repeater vs. MeshCom) using OS info + one serial command per port; survives USB port swaps; Serial/MAC column (native-USB ESPs expose the chip MAC) |
@@ -25,11 +26,13 @@ of paths you can adapt.
 | **Clock & NTP** | device clocks of the repeater (auto-syncs the repeater when it lags) and the MeshCom GPS/RTC unit, plus the Pi's own NTP state and your browser's clock; a per-row button can manually set any clock (Pi or attached device) from the browser via `/settime` |
 | **Temperatures** | one row per thermal source (the Pi 3 B+ has exactly one: the SoC) with the current reading and the permanent absolute min/max incl. date+time (UTC) — state survives reboots in `temps-ever.json`, delete it to reset |
 | **PiUPS+ / Power** | UPS status bits + five traced electrical readings, parsed from the piupsmonitor daemon's debug log tail — zero extra I²C traffic |
+| **Network self-heal** | watchdog for the tracked interface: N minutes without IPv4 escalate through a ladder (`link down/up` → NM connection re-up → …), optionally ending in a reboot as fourth rung; one cron-minute per step, record in `net-heal.json` (F36/F37) |
+| **Reboot policy + boot guard** | demand-driven reboots for a pending kernel inside one maintenance window, all health gates green, budgeted — and a boot guard that notices a reboot storm (three boots within 20 min of boot time, measured from `/proc/uptime`, no RTC needed) and locks every automatic reboot behind `rescue.lock` until a human clears it; boot history on the page and, via a oneshot unit, one journal per boot archived on the USB stick (F37/F38/F39) |
 
 All tables are sortable (third click restores device order) and pre-sorted with visible
 sort indicators — the nodes table opens sorted by Last seen (freshest first). Timestamps
 tick live in the browser. The features carry stable internal
-change IDs (F1–F36) which also appear in engine comments and test file names — decoded
+change IDs (F1–F39) which also appear in engine comments and test file names — decoded
 in [FEATURES.md](FEATURES.md).
 
 One engine file can serve several boxes (F27): an optional `box-config.json`
@@ -113,6 +116,9 @@ python3 tests/test-f33.py mesh-keymap.py
 python3 tests/test-f34.py mesh-neighbors.py
 python3 tests/test-f35.py mesh-neighbors.py
 python3 tests/test-f36.py mesh-neighbors.py
+python3 tests/test-f37.py mesh-neighbors.py
+python3 tests/test-f38.py mesh-neighbors.py
+python3 tests/test-f39.py mesh-neighbors.py
 ```
 
 All suites run on every push via GitHub Actions (`.github/workflows/test.yml`).

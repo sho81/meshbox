@@ -1,4 +1,4 @@
-# Feature history (F1–F36)
+# Feature history (F1–F37)
 
 F-numbers are stable internal change IDs. They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -436,7 +436,8 @@ link down/up`) → **driver reload** (`modprobe -r brcmfmac_cyw`, `-r brcmfmac`,
 2026-11-29 stall) → **wifi reconnect** (`nmcli device connect <iface>` — the device form, so no
 profile name is needed; `wpa_cli` sits on the allowlist but the current ladder does not use it).
 At most `max_attempts` (6) and never more than the three
-steps; recovery closes the episode, resets the counters and, if something was
+steps (F37 added an optional fourth rung, `reboot`, which is off unless the box
+config asks for it); recovery closes the episode, resets the counters and, if something was
 actually tried, counts one `healed`.
 
 Privilege is deliberately narrow: repair argvs are executed as `sudo -n
@@ -467,8 +468,270 @@ drilled deliberately on 2026-12-01 by pre-setting `episode_attempts: 2` in a thr
 `nmcli device connect wlan0` returned 0 and drove a full re-activation (ip-config → ip-check →
 secondaries → activated, fresh DHCP, same lease) for a few seconds of blip on a healthy link.
 
-Regression suite: `test-f36.py` (42 checks: IPv4/absent/gone detection,
+Regression suite: `test-f36.py` (43 checks: IPv4/absent/gone detection,
 overlay thresholds and junk fallback, `{iface}` substitution, allowlist
 rejection, `sudo -n` + absolute path, counting/cooldown/escalation/ladder
 exhaustion, recovery bookkeeping, stale and corrupt state files, broken
 iproute2 guard, note + ok-line rendering, section order, ladder safety).
+
+## F37 · Reboot policy — 2026-12-02
+
+`apt-daily-upgrade` installs updates on this box by itself, but nothing ever
+booted them: at 44.8 days of uptime the running kernel (`6.18.50+rpt-rpi-v8`)
+was 26 days behind the installed one (`6.18.60+rpt-rpi-v8`). Debian/Raspberry Pi
+OS has no `/var/run/reboot-required` flag, so F37 derives pending-ness itself:
+the newest directory in `/lib/modules` vs. `os.uname().release`.
+
+The one rule on a box nobody can reach after a power-off — Pi 3B+ has no
+Wake-on-LAN, and the PiUSV+ (firmware `v0.1.6 klu`, registers `0x00`/`0x01`/
+`0x02`/`0x10` only, read over I²C on 2026-12-02) has no wake register — is
+**never a shutdown, only a reboot**. Enforced in three independent places,
+because the root power on this box belongs to an *account* (`db4sjp`, used by
+people and by KI agents alike), not to a person:
+
+1. `sudoers` (`/etc/sudoers.d/90-meshbox-no-shutdown`, mirrored as
+   `deploy/sudoers-meshbox-no-shutdown`) refuses `poweroff`/`halt`/`shutdown`
+   for the service account. The negations must sit **in the same rule as the
+   `NOPASSWD: ALL` grant** — sudo matches last, so a separate deny file would
+   be overridden. Verified live: the three calls now answer "not allowed".
+2. The engine has exactly one power command, the constant `REBOOT_CMD =
+   ("systemctl", "reboot")`, reachable only through `reboot_execute()`. It is
+   not on the F36 command allowlist (`systemctl` there would also open
+   `poweroff`/`halt`), and `reboot_cmd_safe()` refuses anything that smells of
+   a shutdown — including `systemctl poweroff`, `shutdown -r now` and
+   `systemctl reboot;poweroff`. `box-config.json` tunes thresholds and the
+   window; it can never supply a command.
+3. `test-f37.py` scans engine, `deploy/` and `web/` for shutdown commands in
+   command position and fails the build — the rule cannot be quietly weakened
+   later.
+
+Two ways to reboot, both with the same guards: a **pending kernel** reboots in
+the maintenance window (`"window": "Sun 03:15"` UTC = 04:15 CET / 05:15 CEST,
+tolerance 90 min, a missed window is *not* made up on the next opportunity), and
+the **F36 ladder gets an optional fourth rung** (`net_heal.reboot_as_last_resort`)
+for the case where all three network repairs failed — which is exactly the
+2026-11-29 stall: a reboot around minute 35 would have healed it by itself.
+
+Before any reboot the gates must be green, and an unreadable value counts as
+red: the tracked interface must carry IPv4, no self-heal episode may be running,
+the piups log must be fresh (`max_stale_s` 120) and `U_Bat` above `bat_min_mv`
+(3800 mV — boot peak comes from the battery), the SoC below `soc_max_c` (70),
+and `/` above `min_free_mb` (150). The budget is per state file: `max_per_week`
+(1) reboots in a rolling 7 days, at least `min_interval_h` (20 h) apart,
+`max_reboots_per_episode` (1) in one self-heal episode. Everything ships
+`dry_run: true`, so a box only announces what it would do until somebody
+flips that key.
+
+Visibility: `<state-dir>/reboot.json` (pending kernel and since when, window,
+blockers, every reboot) plus `reboot-marker.json`, written and flushed
+**before** the command; the next boot pairs with it, and a boot without a
+marker is logged and shown as **unexpected boot** (red) — that is how a power
+cycle or a colleague's manual reboot reaches the page. A new "Reboot policy"
+section on the page shows window/budget/mode, the pending kernel, what blocked
+it and the recent boots; the ok-line carries a `reboot-policy …` tag only when
+there is something to say. A requested reboot runs at the very end of the cron
+pass, after page and state files are written.
+
+What the first live drill on DK0MAV (2026-12-02) actually showed. The drill
+moved the window two minutes ahead and the engine rebooted itself, as planned —
+and the box then rebooted at every boot, one cycle per ~45 s, until no path
+answered. Reading the logs afterwards settles the question of who did it:
+
+- The engine issued **exactly one** reboot (`reboot: now (policy)` 15:53:08
+  UTC) and paired the boot that followed correctly (`policy boot detected`,
+  pending kernel cleared). Every later boot ran one engine pass and asked for
+  nothing. **The loop was not the engine** — it was the belt-and-braces
+  hardening that had been armed the same afternoon, see below.
+- Date of the hardening down: the panic sysctl file left `/etc/sysctl.d` at
+  15:55:48 UTC, so every boot after that started with `kernel.panic = 0` and
+  still reset — and the storm ended about twenty seconds after `watchdog` was
+  stopped, disabled, masked and `/etc/watchdog.conf` moved away (16:07:31 UTC,
+  last storm boot logged 16:07:10). The watchdog service is what drove the
+  resets; which part of it fired (device timeout, or one of the soft
+  conditions during a busy boot) is not proven and the file is gone.
+- The boot journal cannot help here: without an RTC every boot starts with a
+  stale clock, and journald merges those boots into one (`--list-boots` showed
+  a single boot). Evidence has to come from the engine log and file
+  timestamps — worth knowing before planning the next drill.
+
+Four ordering rules came out of the review afterwards; all are real bugs, none
+of them caused this loop, all are guarded by tests now:
+
+- **The budget entry goes to disk before the command, never after it.** A
+  budget entry written *after* `systemctl reboot` is lost, because the shutdown
+  kills the process first, and the next boot then sees an empty budget inside a
+  window that is still open (t35).
+- **A reboot that did not change the running kernel is never repeated.** The
+  new boot compares its own `os.uname().release` against `reboot_attempt` in
+  `reboot.json`; when the new kernel was not picked up, the box logs
+  `the reboot … changed nothing … needs a human`, blocks further reboots for
+  that kernel and leaves the pending kernel visible (t36, t37). Repeating a
+  reboot that demonstrably does nothing is how a maintenance feature becomes a
+  reboot loop.
+- **A boot is paired by the marker, not by clock arithmetic.** `boot started =
+  now - uptime` is worthless in the first minutes on a box without an RTC: the
+  clock is still wrong until `mesh-time-sync` has run. Pairing now asks "is the
+  marker still fresh, and does it name the boot we saw last?" (t40).
+- **A reboot needs an address the box is guaranteed to come back under.** The
+  drill answered the DHCP question empirically: after the reboots the router gave
+  the box a different address (`192.168.2.195` → `192.168.2.24`) and both access
+  paths were lost at once. So `box-config.json` must name the address that is
+  reserved for the box's MAC at the DHCP server (`reboot.reserved_v4`). It is a
+  hard prerequisite in two places: the policy gate blocks with *no reserved
+  address configured* / *this box does not use the reserved address*, and
+  `reboot_execute()` refuses every request that reaches it — policy or F36
+  ladder rung 4 — when the key is empty (t39). Default is empty, so a fresh box
+  cannot reboot until somebody has made the reservation. On DK0MAV that means
+  reserving `B8:27:EB:BF:34:8D` → `192.168.2.195` at `192.168.2.1` first.
+
+Belt-and-braces hardening around it (no software can boot a box that is
+powered off, so a lockup must reset the SoC instead of standing forever):
+`/etc/sysctl.d/95-meshbox-panic.conf` (`kernel.panic = 10`,
+`kernel.panic_on_oops = 1`) and the BCM2835 hardware watchdog
+(`deploy/watchdog-meshbox.conf`, `watchdog.service`, timeout 120 s) — mirrored
+in `deploy/`. **Rolled back on DK0MAV on 2026-12-02 and it was the hardening
+that drove the loop** (sysctl file → `/root/95-meshbox-panic.conf.disabled`,
+`/etc/watchdog.conf` → `/root/f37-off/`, `watchdog` stopped, disabled and
+masked): the storm outlived the panic reboot by twelve minutes — boots after
+15:55:48 UTC came up with `kernel.panic = 0` and still reset — and stopped when
+the watchdog service came down. On a Pi 3 B+ that also drives two serial radios
+there is little margin between "boot is slow" and "watchdog thinks this is a
+lockup", so on this box the service converts a slow boot into a reset storm, and
+a reset storm on a battery-backed box costs a DHCP round it may not win. This
+hardening therefore stays opt-in and needs a re-prove on a stable box: a
+watchdog only makes sense with the soft conditions off (or far higher
+thresholds), a timeout well above the measured boot time, and one drill that
+measures return-to-service instead of assuming it. With `panic_on_oops = 0` a
+kernel oops is still logged and only a real panic stops the box, which is the
+safer default.
+
+Regression suite: `test-f37.py` (103 checks: kernel-version ordering, installed
+vs. running detection, window arithmetic and the tolerance band, every health
+gate and the "unreadable = wait" rule, budget/interval, the command validator,
+marker written before the command, `sudo -n systemctl reboot` as the only call,
+budget re-check at execution, budget entry on disk before the command, boot
+pairing (clock-skew tolerant, the box has no RTC) vs. unexpected boot vs. stale
+marker, the ineffective-reboot guard, the reserved-address prerequisite,
+decision-log throttling, ok-line and page rendering, the fourth ladder rung with
+F36 unchanged, and the repo-wide shutdown scan).
+
+## F38 · Header facts block + the "Next reboot …" line — 2026-12-02
+
+Asked for while reading the storm logs of 2026-12-02: the page said *Started
+2026-12-02 18:16:26 UTC (3 h 18 m ago)*, but nothing on it said whether a reboot
+was coming, when, or why not — and while the box was rebooting every minute that
+was the one question. The old header was three loose text lines (h2 identity,
+Started, Updated) and the "Reboot policy" section only appeared while F37 was
+enabled, so a disabled policy was simply invisible.
+
+**Layout.** The identity text and the two clock lines became rows of one small
+table (`table.kv`, centered, same borders/colours as the sections below):
+`MeshCore | Amateurfunk Peine FTZ | 869.618 MHz`, `MeshCom | DK0MAV-12 … |
+433.175 MHz`, `Started`, `Updated`, `Next reboot`. The `<h2>` keeps only the
+station name. Values keep ticking in the browser: the server writes the instants
+into `<meta name="started">` / `<meta name="updated">` /
+`<meta name="next-reboot">`, the ticker IIFE fills the spans (`Started`,
+`Updated`) and now also `#nextrb-in` with `(in 3 d 5 h)` — the same `human()`
+formatter as the ago-values, so the countdown tier matches the page.
+
+**The answer, not a date.** A reboot needs a pending kernel *and* an armed policy
+*and* green gates, so `next_reboot_at()` returns a state plus a label instead of
+a timestamp, and both the header and the policy section call that one function —
+they cannot disagree:
+
+| situation | header line |
+|---|---|
+| nothing pending, nothing recent | `not planned (no kernel pending)` |
+| a reboot is still inside `mark_keep_min` | `not planned (last reboot 3 h 21 m ago)` |
+| policy off / no state file | `not planned (policy off)` |
+| pending, outside the window, budget free | `2026-12-13 03:15 UTC (in 3 d 5 h)` — minute slot, no fake seconds |
+| pending, inside the window, gates green | `2026-12-06 03:20:00 UTC — in the window Sun 03:15 UTC` + live countdown |
+| pending, inside, gates red | `held: U_Bat 3712 mV < 3800 mV; …` — **no** countdown |
+| pending, outside, budget spent | `held: 1/1 reboots in the last 7 d, first open window 2026-12-20 03:15:00 UTC` |
+| ineffective reboot recorded (F37 2b) | `needs a human (a reboot for this kernel changed nothing)` |
+| `dry_run: true` | the same lines with a `(dry-run)` suffix |
+
+Colours on the label: green armed/planned, yellow dry-run, grey off, red stop —
+the header is readable from a phone at a glance, the details stay in the section.
+
+**Details as tables.** The policy block is now a two-column facts table (Policy,
+Never shutdown, Reserved address, Next reboot, Pending kernel, Blocked by), and
+the boots the engine saw are a sortable `#tbl-boots` table (`When (UTC) | Kind |
+Reason | rc | Boot started`), newest first, `unexpected` in red, with both clocks
+in the row: the engine's wall clock at detection and the boot's own start time —
+which during the storm differed by minutes, because the box has no RTC.
+
+**Tests**: `tests/test-f38.py` — 33 checks: every state above (t1–t10), the ISO
+format is the one the page already uses (t10), escaping of blocker text so a
+blocker can never inject markup (t12), no shutdown word in any label — the F37
+rule applies to prose too (t13), the meta tag only exists when something is
+scheduled (t14, t15), the section renders even with `reboot_st=None` (t15), the
+boots table structure (t16) and `node --check` on the extended ticker (t17).
+
+## F39 · Boot guard — boot history, rescue lock, journal hardening — 2026-12-02
+
+The storm of 2026-12-02 (≈13 resets in 13 min) had two blind spots. First, the
+software: the F37 engine logged exactly one reboot and stopped — the repeats came
+from the `watchdog` service — and with `reboot.enable=false` a boot was not even
+classified: `reboot.json` still told the pre-storm story afterwards. Second, the
+forensics: journald syncs every 5 min by default, and a box reset every ~45 s
+never reaches the next flush, so the journal showed almost nothing about the
+boots that actually died.
+
+**Boot history (engine, always on).** `boot_guard()` runs every cron minute
+*whether or not F37 is armed* and keeps `boot-history.json` (fsynced, atomic,
+capped at `keep_boots=60`): one entry per boot — boot id, start (derived from
+`/proc/uptime`), lifetime, and whether the clock was still unsynchronised when
+it was recorded. Lifetimes come from boot durations, never from wall-clock
+arithmetic: this Pi has no RTC and its clock is wrong in exactly the first
+minutes a storm would have to be judged in.
+
+**Rescue lock.** `min_boots=3` boots whose durations add up (plus
+`gap_margin_s=60` detection lag) within `window_min=20` = storm →
+`rescue.lock` is written and every automatic reboot is refused: F37 gates can
+be fully green and `reboot_execute()` still answers `-6`, and the F36 ladder's
+fourth rung is handed the same lock. Getting out: a human deletes
+`rescue.lock` — that decision holds (`storm_at` watermark in the history: the
+same evidence does not re-lock, only a *new* short boot does) — or the box
+auto-clears after `auto_clear_min=120` without any further boot, because a
+relocation power-cycles a box on site and nobody there can delete files. The
+page shows all of it: a red RESCUE block naming the file to delete, a Boot
+guard facts row, the boot-history table (`Boot started | Lived | boot id`,
+unsynchronised clocks in red), and the header says
+`needs a human (boot storm: rescue lock in place)` — with a countdown as the
+only thing a locked box must never show.
+
+**Journal on the SD, evidence on the stick.** Checking the setup found the real
+explanation for the blind forensics: Raspberry Pi OS ships
+`40-rpi-volatile-storage.conf` with `Storage=volatile` — the journal had lived
+in RAM the whole time and was gone at every reboot, so not even the boots that
+lived 10 minutes had left journal entries. `deploy/journald-99-meshbox.conf`
+(named to sort after the distro drop-in) sets `Storage=persistent` and closes
+the sync hole for the storm case: `SyncIntervalSec=30s`, `Compress=no`,
+`SystemMaxUse=64M`, `SystemKeepFree=256M`. Putting journald *on* the USB stick
+was considered and rejected: wear follows written bytes, not flush frequency,
+and the stick is removable (`nofail`). What is always complete is the
+*previous* boot, so `boot-journal-snapshot.py` (oneshot unit, ordered after
+the stick mount) archives `journalctl -b -1` per boot to
+`/var/log/piupsmonitor-logs/boots/` and appends one line per boot to
+`boot-list.log` — a boot counter on a second, physically separate medium,
+pruned to the newest 12 snapshots. The stick mount itself moves from
+`data=writeback` to `data=ordered` (fstab + drop-in): a few KB per sync for a
+medium that must survive hard resets.
+
+Deliberately **not** in this feature: `panic_on_oops`/watchdog hardening stays
+off until the return-to-service drill has been *measured* — the same switches
+that recover a lockup also turn a busy boot into a reset, and every reset on
+this battery box costs a DHCP round it may not win.
+
+**Tests**: `tests/test-f39.py` — 51 checks: recording and capping the history
+(t1–t5), duration arithmetic incl. killed-mid-pass boots (t6), arming on the
+third short boot (t7), `reboot_execute` refusal `-6` with a green-gate config
+(t8), manual out via `rm` + watermark (t9), auto-clear (t10), lock stays while
+the evidence is unchanged (t11), no countdown in the header while locked (t12),
+storm shouting in the ok-line even with F37 off (t13), the page with `F37 off`
+but guard on, calm and locked (t14), config overlay incl. off switch writing
+nothing (t15), fsync/atomicity of both files (t16), F36 ladder honours the lock
+(t17), the snapshot service against a fake journalctl incl. stick-away boot and
+pruning (t18), deploy artifacts carry the plan: `Storage=persistent` undoing
+the RPi OS default, mount data=ordered, unit ordering (t19).

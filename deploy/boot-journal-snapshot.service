@@ -1,0 +1,16 @@
+[Unit]
+Description=Boot journal snapshot - archive the previous boot's journal onto the USB stick (F39)
+# The snapshot is only complete when the mount is up; journald must already run,
+# otherwise `journalctl -b -1` says nothing. network=none: this never waits for
+# a network that may be the very thing that is broken.
+After=var-log-piupsmonitor-logs.mount systemd-journald.service
+Wants=var-log-piupsmonitor-logs.mount
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /usr/local/bin/boot-journal-snapshot.py
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

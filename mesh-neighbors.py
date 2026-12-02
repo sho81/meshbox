@@ -196,6 +196,13 @@ TEMPS_STATE_FILE = os.path.join(STATE_DIR, "temps-ever.json")
 # attempts with their exit codes). Reset = delete the file.
 NET_HEAL_STATE_FILE = os.path.join(STATE_DIR, "net-heal.json")
 
+# F37: reboot policy — history of reboots this engine caused or observed, plus the
+# counter budget (weekly plan, minimum interval). Reset = delete the file.
+REBOOT_STATE_FILE = os.path.join(STATE_DIR, "reboot.json")
+# F37: written immediately before a sanctioned reboot. Surviving boot proves the
+# reboot was ours; a boot without this marker is reported as "unexpected boot".
+REBOOT_MARKER_FILE = os.path.join(STATE_DIR, "reboot-marker.json")
+
 # F25: temperature sources. Primary are the kernel thermal zones (millidegrees
 # in sysfs); vcgencmd measure_temp is the fallback reader for the same SoC
 # sensor when no zone is exposed. Both stay well below the 100 s cron budget.
@@ -221,6 +228,10 @@ NET_HEAL_DEFAULTS = {
     "cooldown_min": 10,     # minutes between two attempts
     "max_attempts": 6,      # attempts per outage episode (then wait for the link)
     "keep_min": 1440,       # how long attempts stay visible on the page
+    # F37: optional fourth ladder rung (see REBOOT_DEFAULTS). Off unless the box
+    # config asks for it; one reboot per outage episode by default.
+    "reboot_as_last_resort": False,
+    "max_reboots_per_episode": 1,
 }
 # F36: the repair ladder. "{iface}" in every argument is replaced by the tracked
 # interface name. Only these binaries are ever executed, always through `sudo -n`
@@ -248,8 +259,15 @@ NET_HEAL_LADDER = (
     # exactly what it did on 2026-11-29) - ask it for the best known connection.
     ("wifi reconnect",
      [["nmcli", "device", "connect", "{iface}"], ["sleep", "8"]]),
+    # F37 rung 4: the case that survived all three rungs (a stalled chip can also
+    # need a full boot to come back) - reboot instead of giving up. No argv here on
+    # purpose: the reboot is executed by reboot_execute(), never through the command
+    # loop, so no allowlist entry can turn it into a shutdown. Gated by
+    # cfg["reboot_as_last_resort"] (off by default) and by the F37 budget below.
+    ("reboot", []),
 )
-# F36: only these binaries may be executed; "sleep" runs in-process.
+# F36: only these binaries may be executed; "sleep" runs in-process. "systemctl" is
+# deliberately NOT among them - it would open poweroff/halt as its arguments.
 NET_HEAL_ALLOWED = ("ip", "modprobe", "nmcli", "wpa_cli", "sleep")
 NET_HEAL_TOOL_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
 # F36: self-heal tuning. Overlay key "net_heal" (numbers + interface name only, no
@@ -266,10 +284,92 @@ for _hk, _hmin in (("after_min", 1), ("cooldown_min", 1), ("max_attempts", 1),
     _hv = _NET_HEAL.get(_hk)
     NET_HEAL[_hk] = (int(_hv) if isinstance(_hv, int) and not isinstance(_hv, bool)
                      and _hv >= _hmin else NET_HEAL_DEFAULTS[_hk])
+# F37: net-heal may escalate to a reboot as its fourth rung, but only when the box
+# config explicitly asks for it. Off by default so F36 behaviour never changed
+# without somebody opting in. max_reboots_per_episode is the flapping guard.
+_rv = _NET_HEAL.get("reboot_as_last_resort")
+NET_HEAL["reboot_as_last_resort"] = _rv if isinstance(_rv, bool) else NET_HEAL_DEFAULTS["reboot_as_last_resort"]
+_rv = _NET_HEAL.get("max_reboots_per_episode")
+NET_HEAL["max_reboots_per_episode"] = (
+    int(_rv) if isinstance(_rv, int) and not isinstance(_rv, bool) and _rv >= 0
+    else NET_HEAL_DEFAULTS["max_reboots_per_episode"])
+
+# --------------------------------------------------------------------------- F37
+# F37: reboot policy. Trigger for this feature was mundane: apt-daily-upgrade
+# installs updates on its own, but the box had not booted for 44 days, so the
+# installed 6.18.60 kernel had never been started. On a remote box that cannot be
+# powered back on (Pi 3B+ has no Wake-on-LAN, the PiUSV+ has no wake register -
+# verified 2026-12-02 by reading its firmware string "v0.1.6 klu"), the one rule is:
+#
+#     NEVER a shutdown, only a reboot.
+#
+# That rule is enforced in three places: sudoers refuses poweroff/halt/shutdown for
+# the service account (and every KI agent using it), this file only ever runs the
+# single hard-coded command below, and test-f37.py fails the build if a shutdown
+# command appears anywhere in the repo. box-config.json tunes thresholds and the
+# window; it cannot add, change or reorder a command.
+REBOOT_DEFAULTS = {
+    "enable": True,
+    "dry_run": True,          # announce only; flipping this is the opt-in to reboot
+    "window_dow": 6,          # maintenance window weekday, Monday=0 (6 = Sunday)
+    "window_hm": (3, 15),     # window start in UTC (03:15 UTC = 04:15 CET/05:15 CEST)
+    "window_tolerance_min": 90,
+    "max_per_week": 1,        # planned reboots per ISO-ish week (7 d rolling)
+    "min_interval_h": 20,     # hours since the last reboot this engine caused
+    "bat_min_mv": 3800,       # do not boot at a sagging battery (PiUSV+ reading)
+    "soc_max_c": 70,          # SoC must be cool - a hot box is busy or failing
+    "min_free_mb": 150,       # headroom on / for the update/boot plumbing
+    "max_stale_s": 120,       # piups readings must be current to judge the battery
+    "mark_keep_min": 1440,    # how long a reboot entry stays visible on the page
+    # Address the box is reserved for at the DHCP server. Empty = not configured,
+    # and then no reboot happens at all: a box that answers under a different
+    # address afterwards cannot be reached, seen on 2026-12-02 on DK0MAV where the
+    # address went .195 -> .24 and both access paths were gone.
+    "reserved_v4": "",
+}
+_BOX_REBOOT = _BOX.get("reboot") if isinstance(_BOX.get("reboot"), dict) else {}
+REBOOT = dict(REBOOT_DEFAULTS)
+for _rk in ("enable", "dry_run"):
+    _rv = _BOX_REBOOT.get(_rk)
+    REBOOT[_rk] = _rv if isinstance(_rv, bool) else REBOOT_DEFAULTS[_rk]
+for _rk, _rmin in (("window_dow", 0), ("window_tolerance_min", 5), ("max_per_week", 1),
+                   ("min_interval_h", 1), ("bat_min_mv", 0), ("soc_max_c", 0),
+                   ("min_free_mb", 0), ("max_stale_s", 10), ("mark_keep_min", 5)):
+    _rv = _BOX_REBOOT.get(_rk)
+    REBOOT[_rk] = (int(_rv) if isinstance(_rv, int) and not isinstance(_rv, bool)
+                   and _rv >= _rmin else REBOOT_DEFAULTS[_rk])
+# "window": "Sun 03:15" (UTC). Anything malformed keeps the default slot.
+_WINDOW_DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+_win = _BOX_REBOOT.get("window")
+if isinstance(_win, str):
+    _wm = re.match(r"^\s*(mon|tue|wed|thu|fri|sat|sun)\w*\s+(\d{1,2}):(\d{2})\s*$",
+                   _win.lower())
+    if _wm and int(_wm.group(2)) < 24 and int(_wm.group(3)) < 60:
+        REBOOT["window_dow"] = _WINDOW_DAYS[_wm.group(1)]
+        REBOOT["window_hm"] = (int(_wm.group(2)), int(_wm.group(3)))
+# The only command this feature is able to run. Deliberately NOT on the F36 command
+# allowlist: `systemctl` there would also open poweroff/halt. `reboot` (not
+# `reboot now`) is what systemctl accepts; a time argument would mean `shutdown`,
+# which this box must never run.
+REBOOT_CMD = ("systemctl", "reboot")
+# F37: the address this box is reachable at - reserved for its MAC at the DHCP
+# server. A reboot without it is a blind flight (the 2026-12-02 drill on DK0MAV
+# lost every path to the box because the address changed after the reboots).
+_rv4 = str(_BOX_REBOOT.get("reserved_v4") or "").strip()
+REBOOT["reserved_v4"] = _rv4 if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", _rv4) else ""
+_WINDOW_DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+# F37: token list for the repo scan in test-f37.py — nothing below these words may
+# ever be executed on a box.
+REBOOT_FORBIDDEN_CMDS = ("poweroff", "halt", "shutdown")
 
 # Time sync: a MeshCore device clock lagging the Pi by more than this gets
 # "time <epoch>" pushed to it (forward moves only — the console refuses them).
 CLOCK_SYNC_LAG_S = 120
+
+# F39: how far `now - /proc/uptime` may sit from the pass time before a boot
+# record counts as "clock was not synchronised yet". On this box NTP steps the
+# clock by minutes to hours after boot, so early timestamps are meaningless.
+CLOCK_SKEW_WARN_S = 120
 
 # F24: manual per-row time sync. mesh-time-sync.py writes a one-shot request
 # marker here when a Clock & NTP row button targets a serial device; this engine
@@ -498,6 +598,16 @@ def boot_time_utc(now_utc, uptime_file="/proc/uptime", stat_file="/proc/stat"):
             except (ValueError, IndexError, OSError):
                 break
     return None
+
+
+def uptime_seconds(uptime_file="/proc/uptime"):
+    """F39: seconds since this boot, or None. A monotonic reading — unlike the
+    wall clock of this RTC-less box it is trustworthy in the first minutes after
+    a boot, which is what the F39 boot guard measures."""
+    try:
+        return int(float(read_sysfile(uptime_file).split()[0]))
+    except (ValueError, IndexError, AttributeError):
+        return None
 
 
 USB_PATH_SEG_RE = re.compile(r"^\d+-[\d.-]+$")
@@ -807,7 +917,7 @@ def serial_cell_html(info):
         return '<td title="no USB serial string exposed">-</td>'
     if USB_MAC_RE.match(ser):
         if len(ser) == 12:
-            ser = ":".join(ser[i:i + 2] for i in range(0, 12, 2))
+            ser = ":".join(ser[i:i + 2] for i in range(0, 12, 2)).upper()
         return ('<td title="MAC address (chip MAC, exposed as USB serial string '
                 f'by native USB-Serial/JTAG)">{htmllib.escape(ser)}</td>')
     return ('<td title="USB serial string of the bridge chip (the ESP behind it '
@@ -1897,6 +2007,17 @@ def net_iface_has_v4(nets, iface):
     return False
 
 
+def net_v4_addrs(nets):
+    """F37: every IPv4 address in the F26 snapshot, as plain strings."""
+    out = []
+    for d in (nets or {}).get("ifaces") or []:
+        for a in d.get("v4") or []:
+            addr = a.get("addr") if isinstance(a, dict) else a
+            if addr:
+                out.append(str(addr))
+    return out
+
+
 def load_net_heal_state(path=NET_HEAL_STATE_FILE):
     try:
         with open(path, encoding="utf-8") as f:
@@ -1970,7 +2091,8 @@ def net_heal_cmds(step, iface):
     return out
 
 
-def net_self_heal(nets, now_utc, cfg=None, runner=None, path=NET_HEAL_STATE_FILE):
+def net_self_heal(nets, now_utc, cfg=None, runner=None, rebooter=None,
+                  path=NET_HEAL_STATE_FILE, rescue=None):
     """One cron-minute pass of the F36 watchdog. Returns the state dict, or None
     when the feature is switched off (then nothing is read, run or written).
 
@@ -1978,12 +2100,15 @@ def net_self_heal(nets, now_utc, cfg=None, runner=None, path=NET_HEAL_STATE_FILE
     cfg["after_min"] minutes without IPv4 opens an episode; each episode escalates
     through NET_HEAL_LADDER, one step per cfg["cooldown_min"] minutes, at most
     cfg["max_attempts"] steps. Recovery closes the episode and resets the counters;
-    attempts stay in the state file for cfg["keep_min"] minutes."""
+    attempts stay in the state file for cfg["keep_min"] minutes. `rescue` is the
+    F39 rescue lock (if any); it is handed to rung 4, where reboot_execute()
+    refuses the reboot."""
     cfg = cfg or NET_HEAL
     iface = cfg.get("iface") or ""
     if not iface:
         return None
     runner = runner or run_privileged
+    rebooter = rebooter or reboot_execute
     if not (nets or {}).get("ifaces"):
         # iproute2 unreadable -> the snapshot says nothing about IPv4. Neither
         # count nor repair on a broken measurement (that would reload a healthy
@@ -1993,7 +2118,8 @@ def net_self_heal(nets, now_utc, cfg=None, runner=None, path=NET_HEAL_STATE_FILE
     if st.get("iface") not in (None, iface):
         st = {}                       # tracked interface changed -> start fresh
     # counters always exist in the written file, so the page/state never guess
-    for _k in ("down_runs", "episode", "episode_attempts", "healed"):
+    for _k in ("down_runs", "episode", "episode_attempts", "episode_reboots",
+               "healed"):
         if not isinstance(st.get(_k), int):
             st[_k] = 0
     now_epoch = int(now_utc.timestamp())
@@ -2017,6 +2143,7 @@ def net_self_heal(nets, now_utc, cfg=None, runner=None, path=NET_HEAL_STATE_FILE
         st["down_since"] = None
         st["down_since_epoch"] = None
         st["episode_attempts"] = 0
+        st["episode_reboots"] = 0
     else:
         runs = int(st.get("down_runs") or 0) + 1
         if runs == 1:
@@ -2024,6 +2151,7 @@ def net_self_heal(nets, now_utc, cfg=None, runner=None, path=NET_HEAL_STATE_FILE
             st["down_since"] = now_iso
             st["down_since_epoch"] = now_epoch
             st["episode_attempts"] = 0
+            st["episode_reboots"] = 0
         st["down_runs"] = runs
         done = int(st.get("episode_attempts") or 0)
         last_at = attempts[-1].get("at_epoch") if attempts else None
@@ -2034,14 +2162,44 @@ def net_self_heal(nets, now_utc, cfg=None, runner=None, path=NET_HEAL_STATE_FILE
                       or now_epoch - int(last_at) >= int(cfg.get("cooldown_min") or 1) * 60))
         if ready:
             step = NET_HEAL_LADDER[done]
-            rcs = [runner(argv) for argv in net_heal_cmds(step, iface)]
-            ok = bool(rcs) and all(rc == 0 for rc in rcs)
-            attempts.append({"at": now_iso, "at_epoch": now_epoch,
-                             "episode": int(st.get("episode") or 0), "step": done + 1,
-                             "label": str(step[0]), "rcs": rcs, "ok": ok})
-            st["episode_attempts"] = done + 1
-            log(f"net-heal: {iface} without IPv4 for {runs} min -> step {done + 1} "
-                f"'{step[0]}' rcs={rcs}")
+            if str(step[0]) == "reboot":
+                # F37 rung 4, guarded three ways: the box config must ask for it, an
+                # episode may reboot only cfg["max_reboots_per_episode"] times, and
+                # reboot_execute() itself refuses anything but a plain reboot.
+                reboots = int(st.get("episode_reboots") or 0)
+                if not cfg.get("reboot_as_last_resort"):
+                    # F37 off: the ladder ends exactly where F36 ended it - no
+                    # attempt is recorded, an existing box changes nothing
+                    pass
+                elif reboots >= int(cfg.get("max_reboots_per_episode") or 0):
+                    st["episode_attempts"] = done + 1
+                    log(f"net-heal: step 4 'reboot' skipped - this episode already "
+                        f"rebooted {reboots}x")
+                else:
+                    st["episode_reboots"] = reboots + 1
+                    dry = cfg.get("dry_run")
+                    rc = rebooter(f"net-heal episode {int(st.get('episode') or 0)}: "
+                                  f"{iface} still without IPv4 after 3 ladder steps",
+                                  kind="net-heal",
+                                  dry_run=dry if isinstance(dry, bool) else None,
+                                  rescue=rescue)
+                    attempts.append({"at": now_iso, "at_epoch": now_epoch,
+                                     "episode": int(st.get("episode") or 0),
+                                     "step": done + 1, "label": "reboot",
+                                     "rcs": [rc], "ok": rc == 0})
+                    st["episode_attempts"] = done + 1
+                    log(f"net-heal: {iface} without IPv4 for {runs} min -> step 4 "
+                        f"'reboot' requested rc={rc}")
+            else:
+                rcs = [runner(argv) for argv in net_heal_cmds(step, iface)]
+                ok = bool(rcs) and all(rc == 0 for rc in rcs)
+                attempts.append({"at": now_iso, "at_epoch": now_epoch,
+                                 "episode": int(st.get("episode") or 0),
+                                 "step": done + 1, "label": str(step[0]),
+                                 "rcs": rcs, "ok": ok})
+                st["episode_attempts"] = done + 1
+                log(f"net-heal: {iface} without IPv4 for {runs} min -> step {done + 1} "
+                    f"'{step[0]}' rcs={rcs}")
     st["attempts"] = attempts
     st["iface"] = iface
     st["updated"] = now_iso
@@ -2112,6 +2270,987 @@ def render_net_heal_html(st, now_utc, cfg=None):
             + " &middot; ".join(bits) + "</p>")
 
 
+# --------------------------------------------------------------------------- F37
+# F37: the reboot machinery. Everything in this block is the only way the engine can
+# change the power state of a box, and the one rule is: reboot, never shutdown. A
+# reboot costs ~60 s of dashboard/CLI time; a shutdown costs the box (Pi 3B+ has no
+# WoL and the PiUSV+ firmware "v0.1.6 klu" has no wake register - verified
+# 2026-12-02 by reading register 0x01: only 0x00/0x01/0x02/0x10 exist, and 0x10 is
+# the shutdown timer). So reboot_execute() is the single command path, that command
+# is fixed in this file, and test-f37.py fails the build if a shutdown command ever
+# appears anywhere in the repo.
+
+KERNEL_MODULES_DIR = "/lib/modules"
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+REBOOT_WEEK_S = 7 * 24 * 3600
+# F37: a marker pairs with the following boot only inside this window. A real reboot
+# is through in well under a minute here, so an older marker means the reboot never
+# happened (refused, or the box was powered off) and must not excuse a later boot.
+REBOOT_MARKER_MAX_AGE_S = 3600
+
+# --------------------------------------------------------------------------- F39
+# F39: boot guard. The 2026-12-02 storm reset this box about thirteen times in
+# thirteen minutes, and nothing in the software noticed: the engine logged one
+# pass per boot, and with F37 switched off a boot was not even classified. So the
+# box now keeps its own boot history — every pass, whether or not the reboot
+# policy is armed — and refuses to reboot itself again while a boot storm is
+# running. Boot durations come from /proc/uptime, never from wall-clock maths:
+# this box has no RTC, and in the first minutes of a boot its clock is wrong.
+BOOT_GUARD_DEFAULTS = {
+    "enable": True,
+    "min_boots": 3,            # this many boots inside the window = storm
+    "window_min": 20,          # rolling window, judged from boot durations
+    "gap_margin_s": 60,        # detection lag on top of a boot's lifetime
+    "keep_boots": 60,          # entries kept in boot-history.json
+    # Auto-clear the lock after this long without another boot. A relocation
+    # power-cycles the box on site, and nobody there can delete a file.
+    "auto_clear_min": 120,
+}
+_BOX_BOOT_GUARD = (_BOX.get("boot_guard") if isinstance(_BOX.get("boot_guard"), dict)
+                   else {})
+BOOT_GUARD = dict(BOOT_GUARD_DEFAULTS)
+_bv = _BOX_BOOT_GUARD.get("enable")
+BOOT_GUARD["enable"] = _bv if isinstance(_bv, bool) else BOOT_GUARD_DEFAULTS["enable"]
+for _bk, _bmin in (("min_boots", 2), ("window_min", 2), ("gap_margin_s", 5),
+                   ("keep_boots", 5), ("auto_clear_min", 0)):
+    _bv = _BOX_BOOT_GUARD.get(_bk)
+    BOOT_GUARD[_bk] = (int(_bv) if isinstance(_bv, int) and not isinstance(_bv, bool)
+                       and _bv >= _bmin else BOOT_GUARD_DEFAULTS[_bk])
+# Boot history of the box itself, separate from reboot.json on purpose: it exists
+# even when F37 is off — that is exactly the case that was blind on 2026-12-02.
+BOOT_HISTORY_FILE = os.path.join(STATE_DIR, "boot-history.json")
+RESCUE_LOCK_FILE = os.path.join(STATE_DIR, "rescue.lock")
+
+
+def kernel_version_key(version):
+    """Sort key for a kernel release string ("6.18.60+rpt-rpi-v8").
+
+    The leading numbers compare numerically, the flavour suffix lexically - enough to
+    pick the newest installed image on this box. Junk sorts first."""
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(.*)$", str(version))
+    if not m:
+        return (-1, -1, -1, str(version))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4))
+
+
+def installed_kernels(modules_dir=KERNEL_MODULES_DIR):
+    """Kernel releases with installed modules, oldest first ([] when unreadable).
+
+    /lib/modules/<release> is created by the linux-image-* postinst, so this follows
+    what dpkg installed without calling a helper. Superseded kernels stay listed
+    until they are purged - only the newest entry decides."""
+    try:
+        entries = os.listdir(modules_dir)
+    except OSError:
+        return []
+    return sorted((e for e in entries if os.path.isdir(os.path.join(modules_dir, e))),
+                  key=kernel_version_key)
+
+
+def running_kernel_release(release=None):
+    """Release of the kernel this process was started under."""
+    if isinstance(release, str) and release.strip():
+        return release.strip()
+    try:
+        return os.uname().release
+    except (AttributeError, OSError):
+        return ""
+
+
+def root_free_mb(mount="/"):
+    """Free space on the root filesystem in MiB (None when unreadable)."""
+    try:
+        st = os.statvfs(mount)
+    except OSError:
+        return None
+    return st.f_bavail * st.f_frsize // (1024 * 1024)
+
+
+def boot_id(path=BOOT_ID_FILE):
+    """Identity of the current boot ("" when unreadable). Changes with every boot and
+    survives clock corrections - the reliable "did we just reboot" signal."""
+    return read_sysfile(path)
+
+
+def load_reboot_state(path=REBOOT_STATE_FILE):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_reboot_state(state, path=REBOOT_STATE_FILE):
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=1)
+        os.replace(tmp, path)              # atomic, as in save_net_heal_state
+    except OSError as e:
+        log(f"warning: could not write {path}: {e}")
+
+
+def load_reboot_marker(path=REBOOT_MARKER_FILE):
+    """The "we meant to reboot" note from just before a reboot ({} when absent)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_reboot_marker(payload, path=REBOOT_MARKER_FILE):
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=1)
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f"warning: could not write {path}: {e}")
+
+
+def drop_reboot_marker(path=REBOOT_MARKER_FILE):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def window_label(cfg=None):
+    """Human label of the configured window, e.g. "Sun 03:15 UTC"."""
+    cfg = cfg or REBOOT
+    dow = int(cfg.get("window_dow") or 0) % 7
+    hh, mm = cfg.get("window_hm") or (3, 15)
+    return f"{_WINDOW_DAY_NAMES[dow]} {hh:02d}:{mm:02d} UTC"
+
+
+def next_window_start(now_utc, cfg=None):
+    """First window start at or after now_utc (aware UTC datetime)."""
+    cfg = cfg or REBOOT
+    hh, mm = cfg.get("window_hm") or (3, 15)
+    dow = int(cfg.get("window_dow") or 0) % 7
+    start = now_utc.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    ahead = (dow - now_utc.weekday()) % 7
+    if ahead:
+        start += timedelta(days=ahead)
+    if start < now_utc:                 # right weekday, but already past 03:15
+        start += timedelta(days=7)
+    return start
+
+
+def last_window_start(now_utc, cfg=None):
+    """Most recent window start at or before now_utc (aware UTC datetime)."""
+    cfg = cfg or REBOOT
+    hh, mm = cfg.get("window_hm") or (3, 15)
+    dow = int(cfg.get("window_dow") or 0) % 7
+    start = now_utc.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    start -= timedelta(days=(now_utc.weekday() - dow) % 7)
+    if start > now_utc:                 # this week's slot has not come yet
+        start -= timedelta(days=7)
+    return start
+
+
+def reboot_window_open(now_utc, cfg=None):
+    """True while now_utc is inside the window (its start plus the tolerance band).
+
+    A missed window is not made up on the next opportunity: the box waits for the
+    next week's slot, so a box that comes back at noon never reboots at noon."""
+    cfg = cfg or REBOOT
+    tol = timedelta(minutes=int(cfg.get("window_tolerance_min") or 0))
+    start = last_window_start(now_utc, cfg)
+    return start <= now_utc <= start + tol
+
+
+def reboot_blockers(nets, ups, temps, now_utc, cfg=None, net_heal=None, free_mb=None):
+    """Reasons (list of strings) that speak against rebooting right now; [] = go.
+
+    Every check is deliberately one-sided: an unreadable value blocks the reboot, it
+    never authorises one. A box that cannot come back is unrecoverable from here, so
+    a missing measurement means "wait"."""
+    cfg = cfg or REBOOT
+    out = []
+    # the tracked interface must carry IPv4: a planned reboot must not gamble with a
+    # link that is already broken (that case belongs to the self-heal ladder)
+    iface = NET_HEAL.get("iface") or ""
+    if iface and not net_iface_has_v4(nets, iface):
+        out.append(f"{iface} without IPv4")
+    if net_heal and int(net_heal.get("down_runs") or 0):
+        out.append(f"net-heal episode running ({int(net_heal['down_runs'])} min)")
+    # A planned outage is only planned if the box is found again afterwards. The
+    # drill on DK0MAV (2026-12-02) showed the opposite: after the reboots DHCP
+    # handed out another address (.195 -> .24) and both access paths were lost.
+    # So a live reboot needs the reserved address configured AND in use right now.
+    want = str(cfg.get("reserved_v4") or "")
+    if not want:
+        out.append("no reserved address configured (box-config: reboot.reserved_v4)")
+    elif want not in net_v4_addrs(nets):
+        out.append(f"this box does not use the reserved address {want}")
+    if ups is None:
+        out.append("piups log unreadable")
+    else:
+        stale = ups.get("stale_s")
+        if not isinstance(stale, int) or stale > int(cfg.get("max_stale_s") or 0):
+            out.append(f"piups log {stale} s old")
+        ubat = (ups.get("volts") or {}).get("U_Bat")
+        floor = int(cfg.get("bat_min_mv") or 0)
+        if not isinstance(ubat, (int, float)):
+            out.append("U_Bat unreadable")
+        elif ubat < floor:
+            out.append(f"U_Bat {int(ubat)} mV < {floor} mV")
+    if not temps:
+        out.append("no temperature reading")
+    else:
+        hottest = max((t.get("c") for t in temps
+                       if isinstance(t.get("c"), (int, float))), default=None)
+        soc_max = int(cfg.get("soc_max_c") or 0)
+        if hottest is None:
+            out.append("no temperature reading")
+        elif hottest > soc_max:
+            out.append(f"SoC {hottest} C > {soc_max} C")
+    avail = free_mb if free_mb is not None else root_free_mb()
+    floor = int(cfg.get("min_free_mb") or 0)
+    if avail is None:
+        out.append("free space unreadable")
+    elif avail < floor:
+        out.append(f"only {avail} MB free on /")
+    return out
+
+
+def reboot_budget_blockers(st, now_utc, cfg=None):
+    """Budget reasons against another reboot ([] = within budget).
+
+    Counts every reboot in the state - planned, self-heal, or one the engine only
+    observed - because each of them already took the box down."""
+    cfg = cfg or REBOOT
+    out = []
+    now_epoch = int(now_utc.timestamp())
+    entries = [e for e in (st or {}).get("reboots") or []
+               if isinstance(e, dict) and isinstance(e.get("at_epoch"), int)]
+    last = max((e["at_epoch"] for e in entries), default=None)
+    min_s = int(cfg.get("min_interval_h") or 0) * 3600
+    if last is not None and now_epoch - last < min_s:
+        out.append(f"last reboot {humanize_secs(now_epoch - last)} ago, "
+                   f"{(last + min_s - now_epoch) // 60} min to go")
+    week = [e for e in entries if now_epoch - e["at_epoch"] <= REBOOT_WEEK_S]
+    cap = int(cfg.get("max_per_week") or 0)
+    if len(week) >= cap:
+        out.append(f"{len(week)}/{cap} reboots in the last 7 d")
+    return out
+
+
+def reboot_cmd_safe(cmd=REBOOT_CMD):
+    """F37: the "never a shutdown" validator - True only for a plain reboot.
+
+    Checks the shape, not just the first word: `systemctl poweroff` and
+    `shutdown -r now` both contain a sanctioned word and must still be refused."""
+    if not isinstance(cmd, (tuple, list)) or not cmd:
+        return False
+    if not all(isinstance(a, str) and a for a in cmd):
+        return False
+    joined = " ".join(cmd).lower()
+    for bad in REBOOT_FORBIDDEN_CMDS:
+        if re.search(r"(^|[\s;|&/])" + bad + r"($|[\s;|&])", joined):
+            return False
+    base = cmd[0].rsplit("/", 1)[-1]
+    if base == "systemctl":
+        return len(cmd) > 1 and cmd[1].rsplit("/", 1)[-1] == "reboot"
+    return base == "reboot"
+
+
+def reboot_execute(reason, dry_run=None, kind="policy", cfg=None,
+                   path=REBOOT_STATE_FILE, marker_path=REBOOT_MARKER_FILE,
+                   cmd=REBOOT_CMD, rescue=None):
+    """F37: the only code path that changes the power state of a box. Returns the
+    command's exit code, or a marker: -1 refused (unsafe command / disabled), -2
+    binary not found, -3 start failed, -4 budget, -5 no reserved address, -6 the
+    F39 rescue lock is in place. 0 also means "dry-run, nothing was done".
+
+    The command is fixed in this file (REBOOT_CMD); box-config.json tunes the
+    thresholds and the window and can never supply a command."""
+    cfg = cfg or REBOOT
+    if not reboot_cmd_safe(cmd):
+        log("warning: reboot: refused "
+            f"'{' '.join(str(a) for a in cmd or ())}' - only a plain reboot is "
+            "allowed (a shutdown would take the box down for good)")
+        return -1
+    if dry_run is None:
+        dry_run = bool(cfg.get("dry_run"))
+    if dry_run:
+        log(f"reboot: DRY-RUN - would reboot now ({kind}): {reason}")
+        return 0
+    if not cfg.get("enable"):
+        log(f"reboot: refused - feature disabled (reason: {reason})")
+        return -1
+    # F39: a box that has been coming back in a row does not need another reboot,
+    # it needs a human. This gate covers the F36 ladder too, which ends here.
+    if rescue:
+        log(f"reboot: refused - {'; '.join(boot_guard_blockers(rescue, BOOT_GUARD))} "
+            f"(reason: {reason})")
+        return -6
+    # Both paths end here, so the address requirement is checked once, for both:
+    # without a known address the box is gone after the reboot, and on this box
+    # "gone" means somebody has to travel (see FEATURES.md F37).
+    if not cfg.get("reserved_v4"):
+        log(f"reboot: refused - no reserved address configured "
+            f"(box-config: reboot.reserved_v4, reason: {reason})")
+        return -5
+    st = load_reboot_state(path)
+    now_utc = datetime.now(timezone.utc)
+    blockers = reboot_budget_blockers(st, now_utc, cfg)
+    if blockers:
+        log(f"reboot: skipped ({reason}): " + "; ".join(blockers))
+        return -4
+    now_epoch = int(now_utc.timestamp())
+    now_iso = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+    # The marker has to survive the reboot: it is what proves to the next boot that
+    # this one was ours. Written and flushed before the command, never after.
+    save_reboot_marker({"at": now_iso, "at_epoch": now_epoch, "kind": kind,
+                        "reason": str(reason), "cmd": list(cmd),
+                        "old_boot_id": boot_id()}, path=marker_path)
+    tool = _net_heal_tool(cmd[0].rsplit("/", 1)[-1])
+    if tool is None:
+        log(f"warning: reboot: '{cmd[0]}' not found in "
+            f"{':'.join(NET_HEAL_TOOL_DIRS)}")
+        return -2
+    # The budget entry has to be on disk BEFORE the command: `systemctl reboot`
+    # blocks until the transaction is through and this process is stopped on the
+    # way, so anything saved afterwards would never be saved. Without it the next
+    # boot sees an empty budget and reboots again - a pending kernel that the boot
+    # side does not pick up would then loop until the window closes.
+    entries = [e for e in (st.get("reboots") or []) if isinstance(e, dict)]
+    entries.append({"at": now_iso, "at_epoch": now_epoch, "kind": kind,
+                    "reason": str(reason), "rc": None})
+    st["reboots"] = entries[-20:]
+    st["requested_at"] = now_iso
+    save_reboot_state(st, path)
+    log(f"reboot: now ({kind}): {reason}")
+    try:
+        os.sync()
+    except AttributeError:              # not on every platform
+        pass
+    try:
+        res = subprocess.run(["sudo", "-n", tool] + list(cmd[1:]),
+                             capture_output=True, text=True, timeout=25)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"warning: reboot: could not run: {e}")
+        return -3
+    rc = res.returncode
+    if rc:
+        log(f"warning: reboot: rc={rc}: "
+            f"{(res.stderr or res.stdout or '').strip()[:160]}")
+        st["reboots"][-1]["rc"] = rc
+        try:
+            save_reboot_state(st, path)
+        except OSError:
+            pass                # the box is going down; the entry above is what counts
+    return rc
+
+
+def load_boot_history(path=BOOT_HISTORY_FILE):
+    """F39: {"boots": [...], "storm_at": epoch|None} — tolerant like every other
+    state reader here: a missing or damaged file means "start over", never a crash
+    in the cron job. `storm_at` is the newest boot the guard has already judged a
+    storm: it makes an operator's `rm rescue.lock` effective — the same evidence
+    must not lock the box out again until there is a new boot to look at."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {"boots": [], "storm_at": None}
+    boots = data.get("boots") if isinstance(data, dict) else None
+    if not isinstance(boots, list):
+        boots = []
+    storm_at = data.get("storm_at") if isinstance(data, dict) else None
+    return {"boots": [e for e in boots if isinstance(e, dict)
+                      and isinstance(e.get("boot_id"), str)
+                      and isinstance(e.get("started_epoch"), int)],
+            "storm_at": storm_at if isinstance(storm_at, int) else None}
+
+
+def save_boot_history(data, path=BOOT_HISTORY_FILE):
+    """F39: written atomically AND flushed — the point of this file is to survive
+    a box that is about to be reset hard."""
+    ensure_state_dir()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    try:
+        dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def load_rescue_lock(path=RESCUE_LOCK_FILE):
+    """F39: the rescue lock, or None. It is a plain file: `rm` on it is the
+    operator's way back out, which is why the page has to say the path."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {}
+
+
+def save_rescue_lock(payload, path=RESCUE_LOCK_FILE):
+    ensure_state_dir()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=1, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def boot_storm(boots, cfg=None):
+    """F39: (tripped, count, span_s) for the newest boots.
+
+    The span is built from boot *durations*, not from clock arithmetic: boot i
+    started roughly `lifetime_s + gap_margin_s` after boot i-1 started, because a
+    boot is noticed at the first cron minute after it came up. Ages and wall
+    clocks are ignored on purpose — with no RTC they are wrong in exactly the
+    situation this has to catch.
+    """
+    cfg = cfg or BOOT_GUARD
+    need = int(cfg.get("min_boots") or 0)
+    win_s = int(cfg.get("window_min") or 0) * 60
+    margin = int(cfg.get("gap_margin_s") or 0)
+    newest_first = list(reversed(boots))
+    span = 0
+    for i in range(min(need, len(newest_first)) - 1):
+        life = newest_first[i + 1].get("lifetime_s")
+        if not isinstance(life, (int, float)):
+            life = margin                     # killed mid pass: assume a quick loss
+        span += max(0, int(life)) + margin
+    n = min(len(newest_first), need)
+    return (n >= need and span <= win_s), n, span
+
+
+def boot_guard(now_utc, cfg=None, history_path=BOOT_HISTORY_FILE,
+               rescue_path=RESCUE_LOCK_FILE, boot_id_file=BOOT_ID_FILE,
+               uptime_file="/proc/uptime", stat_file="/proc/stat"):
+    """F39: one pass of the boot guard; runs every cron minute, armed or not.
+
+    Records the current boot once, measures how long the previous boot lived,
+    and when several short boots follow each other it puts the box into rescue:
+    a lock file that makes every automatic reboot impossible until a human (or
+    the auto-clear after `auto_clear_min` without a further boot) ends it.
+    """
+    cfg = cfg or BOOT_GUARD
+    if not cfg.get("enable"):
+        return None                      # switched off: read nothing, write nothing
+    now_epoch = int(now_utc.timestamp())
+    now_iso = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+    hist = load_boot_history(history_path)
+    boots = hist["boots"]
+    bid = boot_id(boot_id_file)
+    started = boot_time_utc(now_utc, uptime_file, stat_file)
+    uptime = uptime_seconds(uptime_file)
+    started_epoch = int(started.timestamp()) if started else now_epoch
+    clock_slewed = bool(started and abs(started_epoch - now_epoch) > CLOCK_SKEW_WARN_S)
+
+    cur = next((e for e in reversed(boots) if e.get("boot_id") == bid), None) if bid else None
+    if cur is None:
+        prev = boots[-1] if boots else None
+        if prev is not None:
+            # This boot's uptime is an upper bound for the previous one: at the
+            # first pass after the reset it is the freshest reading of when the
+            # old boot ended — better than whatever the old boot last logged.
+            prev["lifetime_s"] = int(uptime) if isinstance(uptime, (int, float)) else \
+                prev.get("lifetime_s")
+            prev["lifetime_epoch"] = now_epoch
+        boots.append({"boot_id": bid or "?", "started_epoch": started_epoch,
+                      "started": started.strftime("%Y-%m-%d %H:%M:%S UTC") if started else now_iso,
+                      "seen_epoch": now_epoch, "lifetime_s": None,
+                      "clock_slewed": clock_slewed})
+        log(f"boot: new boot {bid or '?'} recorded (boot #{len(boots)}, "
+            f"started {boots[-1]['started']}{', clock not synced yet' if clock_slewed else ''})")
+    else:
+        cur["seen_epoch"] = now_epoch
+        cur["clock_slewed"] = cur.get("clock_slewed") or clock_slewed
+        # The lifetime of the boot we are in is kept current on every pass: if this
+        # box is cut off mid pass the next one inherits the last honest reading.
+        if isinstance(uptime, (int, float)):
+            cur["lifetime_s"] = int(uptime)
+    boots = boots[-int(cfg.get("keep_boots") or 1):]
+    hist["boots"] = boots
+    save_boot_history(hist, history_path)    # before any verdict: the
+    # history is the evidence, and the next thing that happens may be a hard reset.
+
+    rescue = load_rescue_lock(rescue_path)
+    tripped, count, span = boot_storm(boots, cfg)
+    newest = int(boots[-1]["started_epoch"]) if boots else 0
+    if tripped and isinstance(hist.get("storm_at"), int) and newest <= hist["storm_at"]:
+        # This exact row of boots was judged before. If the operator deleted the
+        # lock, their rm has to mean something: re-arm only on a *new* boot.
+        tripped = False
+    if rescue is None:
+        if tripped:
+            rescue = {"at": now_iso, "at_epoch": now_epoch, "boots": count,
+                      "span_s": span,
+                      "reason": f"{count} boots in {span} s of boot time"}
+            hist["storm_at"] = newest
+            save_boot_history(hist, history_path)
+            save_rescue_lock(rescue, rescue_path)
+            log(f"warning: boot: BOOT STORM - {rescue['reason']}; rescue lock "
+                f"{rescue_path}: no further automatic reboot until a human clears it")
+    else:
+        if not isinstance(rescue.get("at_epoch"), int):
+            rescue["at_epoch"] = now_epoch
+            rescue.setdefault("at", now_iso)
+        last_boot = max((int(e["started_epoch"]) for e in boots), default=now_epoch)
+        quiet_min = (now_epoch - last_boot) // 60
+        auto = int(cfg.get("auto_clear_min") or 0)
+        if auto and not tripped and quiet_min >= auto:
+            try:
+                os.remove(rescue_path)
+                log(f"boot: rescue lock cleared after {quiet_min} min without a new "
+                    f"boot (a power cycle on site is not a fault)")
+            except OSError:
+                pass
+            rescue = None
+        elif tripped:
+            hist["storm_at"] = newest
+            save_boot_history(hist, history_path)
+            rescue["boots"] = count
+            rescue["span_s"] = span
+            save_rescue_lock(rescue, rescue_path)
+    return {"boots": boots, "rescue": rescue, "guard_tripped": bool(tripped),
+            "storm_boots": count, "storm_span_s": span, "updated": now_iso,
+            "rescue_path": rescue_path}
+
+
+def boot_guard_blockers(rescue, cfg=None):
+    """F39: why a reboot is impossible right now ([] = clear to go)."""
+    if not rescue:
+        return []
+    at = rescue.get("at_epoch")
+    age = ("" if not isinstance(at, int)
+           else " (" + humanize_secs(max(0, int(time.time()) - int(at))) + " ago)")
+    return [f"boot storm detected: {rescue.get('boots', '?')} boots in "
+            f"{humanize_secs(int(rescue.get('span_s') or 0))}{age}, rescue lock in "
+            f"place — deleting {RESCUE_LOCK_FILE} re-enables automatic reboots"]
+
+
+def render_boot_guard_html(bs, cfg=None):
+    """F39: the boot history on the page — the question the F37 section could not
+    answer while the policy was off ("how often has this box booted, and how long
+    did each boot live?")."""
+    if not bs:
+        return ""
+    cfg = cfg or BOOT_GUARD
+    rows = []
+    for e in list(reversed(bs.get("boots") or []))[-12:]:
+        life = e.get("lifetime_s")
+        life_html = (humanize_secs(int(life)) if isinstance(life, (int, float))
+                     else "running")
+        started = str(e.get("started") or "")
+        cls = ' style="color:#c33"' if e.get("clock_slewed") else ""
+        rows.append(f'<tr><td data-sort="{int(e.get("started_epoch") or 0)}">'
+                    f'{htmllib.escape(started)}</td>'
+                    f'<td class="num">{life_html}</td>'
+                    f'<td class="num"{cls}>{htmllib.escape(str(e.get("boot_id") or ""))[:8]}</td></tr>')
+    head = ('<table class="sortable kv" id="tbl-boot-history"><thead><tr>'
+            '<th>Boot started (UTC)</th><th class="num">Lived</th>'
+            '<th class="num">boot id</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table>")
+    bits = []
+    if bs.get("rescue"):
+        bits.append('<div style="font-size:11px;line-height:1.5"><b style="color:#c33">'
+                    'RESCUE: boot storm</b> &mdash; '
+                    + htmllib.escape(str(bs["rescue"].get("reason") or ""))
+                    + ". Every automatic reboot is refused until "
+                    + htmllib.escape(str(bs.get("rescue_path") or RESCUE_LOCK_FILE))
+                    + " is deleted"
+                    + (f" (or after {int(cfg.get('auto_clear_min') or 0)} min without a new boot)"
+                       if int(cfg.get("auto_clear_min") or 0) else "") + ".</div>")
+    bits.append('<div style="font-size:11px;color:#7a7;margin:4px 0">last boots of this '
+                'box, newest first; <i>Lived</i> = how long that boot survived; a red '
+                'boot id means its clock was still unsynchronised when it was recorded</div>')
+    return "".join(bits) + head
+
+
+def reboot_policy(nets, ups, temps, now_utc, net_heal=None, cfg=None, rebooter=None,
+                  path=REBOOT_STATE_FILE, marker_path=REBOOT_MARKER_FILE,
+                  boot_id_file=BOOT_ID_FILE, uptime_file="/proc/uptime",
+                  stat_file="/proc/stat", modules_dir=KERNEL_MODULES_DIR,
+                  release=None, free_mb=None, rescue=None, boot_st=None):
+    """One cron-minute pass of the F37 policy. Returns the state dict, or None when
+    the feature is switched off. Three jobs, in this order:
+
+    1. classify the current boot: paired with our own marker, or unexpected;
+    2. track whether an installed kernel is still waiting for a boot ("pending");
+    3. when it is pending and the window is open, reboot - but only with every
+       health gate, the F39 rescue gate and the budget green.
+
+    `rescue`/`boot_st` come from boot_guard(), which runs whether or not this
+    feature is armed - the boot history is the part that must never be blind."""
+    cfg = cfg or REBOOT
+    if not cfg.get("enable"):
+        return None
+    rebooter = rebooter or reboot_execute
+    st = load_reboot_state(path)
+    now_epoch = int(now_utc.timestamp())
+    now_iso = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+    keep_s = int(cfg.get("mark_keep_min") or 0) * 60
+    reboots = [e for e in (st.get("reboots") or [])
+               if isinstance(e, dict) and isinstance(e.get("at_epoch"), int)
+               and now_epoch - e["at_epoch"] <= keep_s][-20:]
+
+    # --- 1. which boot are we in? ------------------------------------------------
+    bid = boot_id(boot_id_file)
+    started = boot_time_utc(now_utc, uptime_file, stat_file)
+    prev_bid = st.get("last_boot_id")
+    if bid and prev_bid and bid != prev_bid:
+        marker = load_reboot_marker(marker_path)
+        at = marker.get("at_epoch")
+        # Time-skew tolerant on purpose: this box has no RTC, so right after a boot
+        # `now - uptime` can sit *before* the moment the marker was written. What
+        # proves the pairing is "a marker that is still fresh, and it names the boot
+        # we saw last" - not an arithmetic on a clock that was not set yet.
+        paired = (isinstance(at, int) and now_epoch - at <= REBOOT_MARKER_MAX_AGE_S
+                  and marker.get("old_boot_id") in (prev_bid, None))
+        if marker and not paired and (not isinstance(at, int)
+                                      or now_epoch - at > REBOOT_MARKER_MAX_AGE_S):
+            log(f"reboot: stale marker from {marker.get('at')} dropped - no boot "
+                f"followed it")
+        if marker:
+            drop_reboot_marker(marker_path)     # consumed, paired or not
+        kind = str(marker.get("kind") or "planned") if paired else "unexpected"
+        reason = (str(marker.get("reason") or "") if paired
+                  else "boot without a reboot marker (power cycle or manual reboot)")
+        boot_iso = (started.strftime("%Y-%m-%d %H:%M:%S UTC") if started else None)
+        # A planned reboot is already in the state (budget bookkeeping happens
+        # before the command), so the boot that follows marks that entry as seen
+        # instead of adding a second one: one planned reboot costs one budget slot.
+        target = None
+        if paired and isinstance(at, int):
+            for e in reversed(reboots):
+                if e.get("at_epoch") == at and not e.get("observed"):
+                    target = e
+                    break
+        if target is None:
+            reboots.append({"at": now_iso, "at_epoch": now_epoch, "kind": kind,
+                            "reason": reason, "observed": True,
+                            "boot_started": boot_iso})
+        else:
+            target["observed"] = True
+            target["boot_started"] = boot_iso
+            target["seen_at"] = now_iso
+        if isinstance(st.get("reboot_attempt"), dict):
+            st["boot_after_attempt"] = now_iso
+        log(f"reboot: {kind} boot detected ({reason})")
+    if bid:
+        st["last_boot_id"] = bid
+    st["boot_started"] = (started.strftime("%Y-%m-%d %H:%M:%S UTC") if started else None)
+
+    # --- 2. is a reboot pending? -------------------------------------------------
+    kernels = installed_kernels(modules_dir)
+    run_rel = running_kernel_release(release)
+    newest = kernels[-1] if kernels else None
+    pending = newest if newest and newest != run_rel else None
+    if pending:
+        if st.get("pending_kernel") != pending:
+            st["pending_since"] = now_iso
+            st["pending_since_epoch"] = now_epoch
+        st["pending_kernel"] = pending
+    elif st.get("pending_kernel"):
+        log(f"reboot: running kernel {run_rel} is the installed one again - pending "
+            f"cleared")
+        st["pending_kernel"] = None
+        st["pending_since"] = None
+        st["pending_since_epoch"] = None
+    st["running_kernel"] = run_rel or None
+    st["installed_kernel"] = newest
+
+    # --- 2b. did the last reboot for this kernel change anything? ---------------
+    # /lib/modules can be newer than the image the bootloader actually picks up
+    # (a kernel package that updated the modules but not /boot, a read-only boot
+    # partition). Such a kernel stays "pending" forever, and a policy that keeps
+    # rebooting for it loops until its window closes. So: once a reboot for this
+    # exact kernel has been followed by a boot that still runs the old one, the
+    # policy stops and says a human has to fix the boot side.
+    attempt = st.get("reboot_attempt")
+    if (isinstance(attempt, dict) and attempt.get("kernel") == pending
+            and st.get("boot_after_attempt")
+            and attempt.get("running") == (run_rel or "")):
+        st["reboot_no_effect"] = pending
+        log(f"warning: reboot: the reboot for {pending} changed nothing - the box "
+            f"still runs {run_rel}: the boot side never picked it up, no further "
+            "reboot for this kernel")
+    elif st.get("reboot_no_effect") and st["reboot_no_effect"] != pending:
+        st["reboot_no_effect"] = None      # a different kernel is installed now
+    if not pending:
+        st["reboot_no_effect"] = None
+        st["reboot_attempt"] = None
+        st["boot_after_attempt"] = None
+
+    # --- 3. may we reboot? -------------------------------------------------------
+    st["window"] = window_label(cfg)
+    st["window_open"] = bool(pending and reboot_window_open(now_utc, cfg))
+    st["next_window"] = None
+    st["blockers"] = []
+    if pending and not st["window_open"]:
+        st["next_window"] = next_window_start(now_utc, cfg).strftime(
+            "%Y-%m-%d %H:%M UTC")
+    elif pending:
+        blockers = (reboot_blockers(nets, ups, temps, now_utc, cfg, net_heal, free_mb)
+                    + reboot_budget_blockers(st, now_utc, cfg)
+                    + boot_guard_blockers(rescue, BOOT_GUARD))
+        if st.get("reboot_no_effect") == pending:
+            blockers.insert(0, f"a reboot for {pending} already changed nothing - "
+                               "the boot side did not pick it up, needs a human")
+        st["blockers"] = blockers
+        decision = ("blocked: " + "; ".join(blockers)) if blockers \
+            else f"rebooting for kernel {pending}"
+        # one line per change plus an hourly reminder: a gate that stays red has to
+        # show up in the log without flooding it every minute
+        if (decision != st.get("last_decision")
+                or now_epoch - int(st.get("last_decision_epoch") or 0) >= 3600):
+            log(f"reboot: {decision}")
+            st["last_decision"] = decision
+            st["last_decision_epoch"] = now_epoch
+        if not blockers:
+            # What this reboot was for, on disk before the command: the next boot
+            # compares its own running kernel against this, and a reboot that
+            # changed nothing is never repeated (2b above). Only for a real
+            # reboot - a dry-run must not leave an attempt behind that the next
+            # boot would read as an ineffective reboot and block itself on.
+            if not cfg.get("dry_run"):
+                st["reboot_attempt"] = {"kernel": pending, "at_epoch": now_epoch,
+                                        "running": run_rel or ""}
+            st["reboots"] = reboots
+            st["updated"] = now_iso
+            save_reboot_state(st, path)     # the page must say why it went down
+            rebooter(f"pending kernel {pending} (installed "
+                     f"{st.get('pending_since')})", kind="policy", rescue=rescue)
+            # reboot_execute keeps its own copy of the state: it adds the budget
+            # entry there, and that file version wins from here on.
+            st = load_reboot_state(path)
+            reboots = [e for e in (st.get("reboots") or []) if isinstance(e, dict)]
+    st["reboots"] = reboots
+    st["updated"] = now_iso
+    save_reboot_state(st, path)
+    return st
+
+
+def _reboot_recent(st, now_utc, cfg=None):
+    """F37: reboot entries still worth showing (inside the keep window)."""
+    cfg = cfg or REBOOT
+    cutoff = int(now_utc.timestamp()) - int(cfg.get("mark_keep_min") or 0) * 60
+    return [e for e in (st or {}).get("reboots") or []
+            if isinstance(e, dict) and isinstance(e.get("at_epoch"), int)
+            and e["at_epoch"] >= cutoff]
+
+
+def reboot_tag(st, now_utc, cfg=None, rescue=None):
+    """F37: short ok-line tag, or None when there is nothing to report."""
+    if not st and not rescue:
+        return None
+    cfg = cfg or REBOOT
+    now_epoch = int(now_utc.timestamp())
+    bits = []
+    if rescue:
+        bits.append(f"RESCUE: boot storm ({rescue.get('boots', '?')} boots in "
+                    f"{humanize_secs(int(rescue.get('span_s') or 0))}) - no reboot")
+    if not st:
+        return "reboot-policy " + " | ".join(bits)
+    recent = _reboot_recent(st, now_utc, cfg)
+    unexpected = [e for e in recent if e.get("kind") == "unexpected"]
+    if unexpected:
+        bits.append("BOOT UNEXPECTED " + humanize_secs(
+            now_epoch - int(unexpected[-1].get("at_epoch") or 0)) + " ago")
+    pending = st.get("pending_kernel")
+    if pending:
+        since = st.get("pending_since_epoch")
+        age = (" " + humanize_secs(now_epoch - int(since))
+               if isinstance(since, int) else "")
+        if st.get("blockers"):
+            state = "blocked: " + "; ".join(st["blockers"])
+        elif st.get("window_open"):
+            state = f"window {st.get('window')}"
+        else:
+            state = "next window " + str(st.get("next_window") or "?")
+        bits.append(f"reboot pending (kernel {pending},{age}) -> {state}"
+                    + (" [dry-run]" if cfg.get("dry_run") else ""))
+    else:
+        planned = [e for e in recent if e.get("kind") != "unexpected"]
+        if planned:
+            bits.append(f"reboot {planned[-1].get('kind')} " + humanize_secs(
+                now_epoch - int(planned[-1].get("at_epoch") or 0)) + " ago")
+    if not bits:
+        return None
+    return "reboot-policy " + " | ".join(bits)
+
+
+def render_reboot_html(st, now_utc, cfg=None, boot_st=None):
+    """F37: policy block on the page: what the policy is, what is pending, what
+    blocked it, and every boot the engine saw. Shown whenever the feature is on -
+    an operator looking at this page wants to find the policy itself, not only an
+    incident. `boot_st` (F39) is shown here too, because "what does this box do on
+    its own" is the same question with or without F37 armed."""
+    if not st and not boot_st:
+        return ""
+    cfg = cfg or REBOOT
+    now_epoch = int(now_utc.timestamp())
+    facts = []
+    if st:
+        mode = "dry-run (a reboot is only announced)" if cfg.get("dry_run") else "armed"
+        facts.append(("Policy", f"window {st.get('window') or window_label(cfg)}, max "
+                                f"{int(cfg.get('max_per_week') or 0)}/week, min interval "
+                                f"{int(cfg.get('min_interval_h') or 0)} h, mode {mode}"))
+        facts.append(("Never shutdown", "refused by sudoers, by this engine and by the "
+                                        "test suite"))
+        facts.append(("Reserved address",
+                      htmllib.escape(str(cfg.get("reserved_v4") or ""))
+                      + ("" if cfg.get("reserved_v4") else " — not configured, reboot refused")))
+        facts.append(("Next reboot", render_reboot_span(next_reboot_at(st, now_utc, cfg,
+                                                                       (boot_st or {}).get("rescue")))))
+        pending = st.get("pending_kernel")
+        if pending:
+            facts.append(("Pending kernel",
+                          '<b style="color:#c60">Reboot pending:</b> running kernel '
+                          + htmllib.escape(str(st.get("running_kernel") or "?"))
+                          + ", installed " + htmllib.escape(pending)
+                          + " (since " + htmllib.escape(str(st.get("pending_since") or "?"))
+                          + ")"))
+            if st.get("blockers"):
+                facts.append(("Blocked by", htmllib.escape("; ".join(st["blockers"]))))
+            elif not st.get("window_open"):
+                facts.append(("Waiting for", "the window, next: "
+                                            + htmllib.escape(str(st.get("next_window") or "?"))))
+        elif st.get("running_kernel"):
+            facts.append(("Kernel", htmllib.escape(str(st["running_kernel"]))
+                                     + " is the installed one - nothing pending"))
+    if boot_st:
+        bg = BOOT_GUARD
+        guard = ("<b style=\"color:#c33\">RESCUE — boot storm</b>"
+                 if boot_st.get("rescue") else
+                 f"armed: {int(bg.get('min_boots') or 0)} boots within "
+                 f"{int(bg.get('window_min') or 0)} min of boot time lock the box")
+        facts.append(("Boot guard (F39)", guard))
+    rows = ('<div style="font-size:11px;line-height:1.5"><table class="kv">\n'
+            + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>\n" for k, v in facts)
+            + "</table>")
+    recent = _reboot_recent(st, now_utc, cfg)[-6:] if st else []
+    if recent:
+        # F38: the boots this engine saw as a real table - during the 2026-12-02
+        # storm a prose list was exactly what could not be compared minute by minute.
+        trs = []
+        for e in reversed(recent):
+            age = humanize_secs(now_epoch - int(e.get("at_epoch") or 0))
+            at = int(e["at_epoch"])
+            kind = str(e.get("kind") or "?")
+            at_html = (f'{datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")} '
+                       f'<span style="color:#7a7">({age} ago)</span>')
+            cls = ' style="color:#c33"' if kind == "unexpected" else ""
+            trs.append(
+                f'<tr><td data-sort="{at}">{at_html}</td>'
+                f'<td data-sort="{kind.lower()}"{cls}>{htmllib.escape(kind)}</td>'
+                f'<td data-sort="{str(e.get("reason") or "").lower()}">'
+                f'{htmllib.escape(str(e.get("reason") or ""))}</td>'
+                f'<td class="num" data-sort="0">'
+                + (f"rc={e['rc']}" if isinstance(e.get("rc"), int)
+                   else ("seen" if e.get("observed") else "&mdash;")) + "</td>"
+                f'<td class="num">{htmllib.escape(str(e.get("boot_started") or ""))}</td></tr>')
+        rows += ('<h4 style="margin:10px 0 4px;color:#9f9;font-size:12px;font-weight:normal">'
+                 'Boots this engine saw</h4>\n<table class="sortable kv" id="tbl-boots">'
+                 '<thead><tr><th>When (UTC)</th><th>Kind</th><th>Reason</th>'
+                 '<th class="num">rc</th><th class="num">Boot started</th></tr></thead><tbody>'
+                 + "".join(trs) + "</tbody></table>")
+    return rows + "</div>"
+
+
+RB_ISO = "%Y-%m-%d %H:%M:%S UTC"      # F38: the "Started ..." format for the next reboot
+
+
+def next_reboot_at(st, now_utc, cfg=None, rescue=None):
+    """F38: when this box will next reboot — the answer the header has to give.
+
+    {"state", "label", "epoch", "iso"}; epoch/iso are None unless a moment is really
+    scheduled, because a reboot only happens when a kernel is pending AND the policy
+    is armed AND the gates are green. The header line and the policy section must not
+    disagree, so both call this one function.
+    """
+    cfg = cfg or REBOOT
+    now_epoch = int(now_utc.timestamp())
+    if rescue:
+        return {"state": "stop", "epoch": None, "iso": None,
+                "label": "needs a human (boot storm: rescue lock in place)"}
+    if not cfg.get("enable"):
+        return {"state": "off", "epoch": None, "iso": None,
+                "label": "not planned (policy off)"}
+    if st is None:
+        return {"state": "off", "epoch": None, "iso": None,
+                "label": "not planned (policy off)"}
+    if not st.get("pending_kernel"):
+        recent = [e for e in _reboot_recent(st, now_utc, cfg) if e.get("kind") != "unexpected"]
+        if recent:
+            return {"state": "none", "epoch": None, "iso": None,
+                    "label": f"not planned (last reboot "
+                             f"{humanize_secs(now_epoch - int(recent[-1]['at_epoch']))} ago)"}
+        return {"state": "none", "epoch": None, "iso": None,
+                "label": "not planned (no kernel pending)"}
+    if st.get("reboot_no_effect") == st.get("pending_kernel"):
+        return {"state": "stop", "epoch": None, "iso": None,
+                "label": "needs a human (a reboot for this kernel changed nothing)"}
+    dry = " (dry-run)" if cfg.get("dry_run") else ""
+    when = now_utc if reboot_window_open(now_utc, cfg) else next_window_start(now_utc, cfg)
+    inside = when == now_utc
+    block_now = list(st.get("blockers") or []) if inside else []
+    when_epoch = int(when.replace(second=0, microsecond=0).timestamp())
+    iso = when.strftime(RB_ISO)
+    if inside and block_now:
+        return {"state": "hold", "epoch": None, "iso": None,
+                "label": f"held: {'; '.join(block_now[:3])}" + dry}
+    if not inside:
+        budget = reboot_budget_blockers(st, when, cfg)
+        if budget:
+            nxt = next_window_start(when + timedelta(minutes=1), cfg)
+            return {"state": "hold", "epoch": None, "iso": None,
+                    "label": f"held: {'; '.join(budget[:2])}, first open window "
+                             f"{nxt.strftime(RB_ISO)}" + dry}
+        iso = when.strftime("%Y-%m-%d %H:%M UTC")     # minute slot, no fake seconds
+    return {"state": "soon" if inside else "planned", "epoch": when_epoch, "iso": iso,
+            "label": (f"{iso} — in the window {window_label(cfg)}" if inside else iso)
+                     + dry}
+
+
+def render_reboot_span(nxt):
+    """F38: the next-reboot answer as HTML — a date plus a live countdown span when
+    a moment is scheduled, plain coloured text otherwise."""
+    if nxt.get("epoch"):
+        return (f'<span class="rb-{nxt["state"]}">'
+                + htmllib.escape(nxt["label"])
+                + ' <span id="nextrb-in"></span></span>')
+    return f'<span class="rb-{nxt.get("state", "off")}">' + htmllib.escape(
+        nxt.get("label") or "?") + "</span>"
+
+
+def render_head_rows(started, nxt):
+    """F38: the header facts block as table rows — Started/Updated (F18) and the next
+    reboot in one format ("2026-12-06 03:15:00 UTC (in 3 d 5 h)") instead of loose
+    text lines. Values stay in the DOM as meta tags/spans so the browser keeps them
+    live between the 58 s reloads."""
+    rows = []
+    if started is not None:
+        rows.append('<tr><th>Started</th><td><span id="started"></span></td></tr>')
+    rows.append('<tr><th>Updated</th><td><span id="upd"></span></td></tr>')
+    rows.append(f"<tr><th>Next reboot</th><td>{render_reboot_span(nxt)}</td></tr>")
+    return "\n".join(rows)
+
+
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2150,11 +3289,27 @@ HTML_TEMPLATE = """<!DOCTYPE html>
                         border-bottom:1px dotted #585; }}
     table.sortable a:hover {{ color:#cfc; border-bottom-color:#cfc; }}
     .ext {{ font-size:10px; color:#8ab88a; margin-left:2px; }}
+    /* F38: header facts table — the station identity, the clocks and the next
+       reboot as one grouped block in the design of the sections below it */
+    table.kv {{ width:auto; margin:0 auto 14px; border-collapse:collapse;
+                font-size:13px; }}
+    table.kv th, table.kv td {{ border-bottom:1px solid #233; padding:4px 12px;
+                                text-align:left; }}
+    table.kv thead th {{ color:#9f9; background:#152415; border-bottom:2px solid #0f0; }}
+    table.kv td.num {{ text-align:right; color:#7a7; white-space:nowrap; }}
+    .rb-off {{ color:#7a7; }}
+    .rb-hold {{ color:#fc0; }}
+    .rb-soon {{ color:#ff7; }}
+    .rb-stop {{ color:#f66; }}
 </style>
 </head>
 <body>
-<h2>{station} &mdash; MeshCore: {node}, {freq} &nbsp;|&nbsp; MeshCom: {meshcom_name}, {meshcom_freq}</h2>
-{sublines}
+<h2>{station}</h2>
+<table class="kv" id="tbl-head"><tbody>
+<tr><th>MeshCore</th><td>{node}</td><td class="num">{freq}</td></tr>
+<tr><th>MeshCom</th><td>{meshcom_name}</td><td class="num">{meshcom_freq}</td></tr>
+{head_rows}
+</tbody></table>
 <h3>MeshCore Neighbors</h3>
 {table}
 {keymap_bar}
@@ -2167,6 +3322,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     var t0 = new Date(document.querySelector('meta[name=updated]').content);
     var ms = document.querySelector('meta[name=started]');
     var t1 = ms ? new Date(ms.content) : null;   // F18: system boot time (absent if unreadable)
+    var mr = document.querySelector('meta[name=next-reboot]');
+    var t2 = mr ? new Date(mr.content) : null;   // F38: planned reboot (absent if not planned)
     function tick() {{
         var s = Math.max(0, Math.floor((Date.now() - t0.getTime()) / 1000));
         document.getElementById('upd').textContent =
@@ -2178,6 +3335,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         }}
         var lc = document.getElementById('local-clock');   // F24: viewer's own clock, live
         if (lc) lc.textContent = new Date().toISOString().replace('T', ' ').slice(0, 19) + " UTC";
+        var nr = document.getElementById('nextrb-in');     // F38: countdown to the planned reboot
+        if (nr && t2) {{
+            var r = t2.getTime() - Date.now();
+            nr.textContent = r <= 0 ? "now" : "(" + human(Math.floor(r / 1000)) + ")";
+        }}
     }}
     function human(s) {{
         if (s < 60) return s + " s";
@@ -2474,7 +3636,8 @@ def build_merged_table(rows, state, now_utc):
 
 def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp=None,
                ups=None, wd_devices=None, storages=None, temps=None, temps_ever=None,
-               nets=None, net_heal=None, meshcom_ever=None, meshcom_fresh=None):
+               nets=None, net_heal=None, meshcom_ever=None, meshcom_fresh=None,
+               reboot_st=None, boot_st=None):
     if nodes_ever is not None:
         table = build_merged_table(rows, nodes_ever, now_utc)
     else:
@@ -2499,6 +3662,16 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
     if nets is not None:
         sections.append("<h3>Network interfaces</h3>\n" + render_network_html(nets)
                         + render_net_heal_html(net_heal, now_utc))
+    # F37: the reboot policy belongs right under the network/self-heal block - both
+    # answer "what does this box do on its own, and when did it last do it".
+    if reboot_st is not None or boot_st is not None:
+        sections.append("<h3>Reboot policy</h3>\n"
+                        + render_reboot_html(reboot_st, now_utc, boot_st=boot_st))
+    # F39: the box's own boot history directly below it — with F37 off this is the
+    # only place that answers "how often did this box boot, and how long did each
+    # boot live" (the 2026-12-02 storm was invisible without it).
+    if boot_st is not None:
+        sections.append("<h3>Boot guard</h3>\n" + render_boot_guard_html(boot_st))
     # F19: physical storage (sd*) with size/usage/mounts — between watchdog and clock.
     if storages is not None:
         sections.append("<h3>Storage</h3>\n" + render_storage_html(storages))
@@ -2518,22 +3691,25 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
         sections.append("<h3>PiUPS+ / Power</h3>\n" + render_piups_section(ups))
     extra = "\n".join(sections)
 
-    # F18: "Started" uptime line above the Updated line — system boot time from
-    # /proc/uptime (wall-clock derived; see boot_time_utc). Omitted entirely when
-    # unreadable, so a wrong timestamp never shows.
+    # F18: "Started" uptime line — system boot time from /proc/uptime (wall-clock
+    # derived; see boot_time_utc). Omitted entirely when unreadable, so a wrong
+    # timestamp never shows. F38: these lines became rows of the header facts table,
+    # joined by the next reboot (the question the old layout never answered).
     started = boot_time_utc(now_utc)
+    nxt = next_reboot_at(reboot_st, now_utc, REBOOT, (boot_st or {}).get("rescue"))
+    head_rows = render_head_rows(started, nxt)
+    started_meta = ""
     if started is not None:
         started_meta = f'<meta name="started" content="{started.isoformat(timespec="seconds")}">'
-        sublines = ('<div class="sub">Started <span id="started"></span></div>\n'
-                    '<div class="sub">Updated <span id="upd"></span></div>')
-    else:
-        started_meta = ""
-        sublines = '<div class="sub">Updated <span id="upd"></span></div>'
+    if nxt.get("epoch"):
+        started_meta += ('\n<meta name="next-reboot" content="'
+                         + datetime.fromtimestamp(nxt["epoch"], timezone.utc).isoformat(
+                             timespec="seconds") + '">')
 
     page = HTML_TEMPLATE.format(
         iso=now_utc.isoformat(timespec="seconds"),
         title=PAGE_TITLE, station=STATION,
-        started_meta=started_meta, sublines=sublines,
+        started_meta=started_meta, head_rows=head_rows,
         node=NODE_NAME, freq=MESHCORE_FREQ,
         meshcom_name=htmllib.escape(MESHCOM_NAME), meshcom_freq=MESHCOM_FREQ,
         table=table, keymap_bar=keymap_bar_html(),
@@ -2606,9 +3782,31 @@ def main():
     temps_ever = update_temps_ever(temps, now_utc)
     # F26: live network interface snapshot (iproute2 JSON; no state file).
     nets = network_info()
+    # F39: the boot guard runs first and whether or not F37 is armed: it records
+    # this boot (boot-history.json, fsynced) and knows if the box is in a boot
+    # storm. Everything below that can reboot honours its rescue lock.
+    boot_st = boot_guard(now_utc)
+    rescue_now = (boot_st or {}).get("rescue")   # None: no storm, or guard off
     # F36: the same snapshot drives a watchdog - a tracked interface that stays
     # IPv4-less gets repaired, not just displayed (net-heal.json keeps the record).
-    net_heal = net_self_heal(nets, now_utc)
+    # F37: a fourth ladder rung asks for a reboot; the request is collected here and
+    # executed at the very end of this run, after page and state files are written,
+    # so the box always documents why it went down. The rc stored in the ladder
+    # attempt is then the rc of the request (0 = requested), not of the command.
+    reboot_requests = []
+
+    def request_reboot(reason, dry_run=None, kind="policy", rescue=None):
+        reboot_requests.append({"reason": reason, "dry_run": dry_run, "kind": kind,
+                                "rescue": rescue})
+        return 0
+
+    net_heal = net_self_heal(nets, now_utc, rebooter=request_reboot,
+                             rescue=rescue_now)
+    # F37: reboot policy - pending kernels, the maintenance window, the health gates
+    # and the boot bookkeeping (reboot.json keeps the record).
+    reboot_st = reboot_policy(nets, ups, temps, now_utc, net_heal=net_heal,
+                              rebooter=request_reboot, rescue=rescue_now,
+                              boot_st=boot_st)
 
     cores = [p for p in infos if p["role"] == "meshcore"]
     if len(cores) > 1:
@@ -2632,7 +3830,8 @@ def main():
     write_html(rows, now_utc, nodes_ever, usb_infos=infos, src_port=src_port, ntp=ntp,
                ups=ups, wd_devices=wd_devices, storages=storages,
                temps=temps, temps_ever=temps_ever, nets=nets, net_heal=net_heal,
-               meshcom_ever=meshcom_ever, meshcom_fresh=meshcom_fresh)
+               meshcom_ever=meshcom_ever, meshcom_fresh=meshcom_fresh,
+               reboot_st=reboot_st, boot_st=boot_st)
     def _role_tag(p):
         return p["role"] + ("(stale)" if p.get("stale") else "")
     roles = ", ".join(f"{os.path.basename(p['port'])}={_role_tag(p)}" for p in infos)
@@ -2658,12 +3857,24 @@ def main():
         net_tag = "net none (iproute2 unreadable)"
     # F36: only shows up when something is down or was repaired recently.
     heal_tag = net_heal_tag(net_heal, now_utc)
+    # F37: shows the pending kernel / the window / the last boot - quiet when the box
+    # is up to date and nothing happened recently.
+    reboot_tag_txt = reboot_tag(reboot_st, now_utc, rescue=rescue_now)
     log(f"ok: {roles}; {len(entries)} raw entries -> {len(rows)} unique node(s); "
         f"{len(nodes_ever)} node(s) in all-nodes-ever state; wrote {HTML_OUT}; "
         + (f"{len(meshcom_ever)} meshcom station(s) ever; "
            if meshcom_ever is not None else "")
         + f"{piups_tag}; {wd_tag}; {temps_tag}; {net_tag}"
-        + (f"; {heal_tag}" if heal_tag else ""))
+        + (f"; {heal_tag}" if heal_tag else "")
+        + (f"; {reboot_tag_txt}" if reboot_tag_txt else ""))
+    # F37: now - and only now - the requested reboot actually goes out, after the
+    # page, the state files and this log line are on disk. Everything after this
+    # line races with the shutdown, so nothing else may follow.
+    if reboot_requests:
+        req = reboot_requests[-1]
+        log(f"reboot: running the {req['kind']} request now")
+        reboot_execute(req["reason"], dry_run=req["dry_run"], kind=req["kind"],
+                       rescue=req.get("rescue", rescue_now))
     return 0 if core is not None else 1
 
 

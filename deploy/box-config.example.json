@@ -12,5 +12,13 @@
   "node_link_url": "https://map.meshcore.io/?public_key={key}",
   "node_names": { "AABBCCDD": "Example Node Name" },
   "net_heal": { "iface": "wlan0", "after_min": 5, "cooldown_min": 10,
-                "max_attempts": 6, "keep_min": 1440 }
+                "max_attempts": 6, "keep_min": 1440,
+                "reboot_as_last_resort": false, "max_reboots_per_episode": 1 },
+  "reboot": { "enable": true, "dry_run": true, "window": "Sun 03:15",
+              "window_tolerance_min": 90, "max_per_week": 1, "min_interval_h": 20,
+              "bat_min_mv": 3800, "soc_max_c": 70, "min_free_mb": 150,
+              "max_stale_s": 120, "mark_keep_min": 1440,
+              "reserved_v4": "198.51.100.20" },
+  "boot_guard": { "enable": true, "min_boots": 3, "window_min": 20,
+                  "gap_margin_s": 60, "keep_boots": 60, "auto_clear_min": 120 }
 }

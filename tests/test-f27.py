@@ -10,7 +10,7 @@
   t5  settime target validation accepts ttyACM (engine AND service), still
       rejects bogus targets
   t6  TTY_SYS_GLOB follows the configured serial family
-  t7  rendered page carries overlaid <title> and <h2> station prefix
+  t7  rendered page carries overlaid <title>, <h2> station and identity rows
   t8  _tty_to_usb/scan_usb_devices default to TTY_SYS_GLOB (no crash)
 
 Run:  python3 test-f27.py [engine-path]
@@ -162,7 +162,9 @@ with open(out, encoding="utf-8") as f:
     page = f.read()
 check("t7 overlaid title + station in page, DK0MAV strings gone",
       "<title>TESTBOX MeshBox Neighbors</title>" in page
-      and "<h2>TESTBOX MeshBox &mdash; MeshCore: TESTBOX mc, 433.500 MHz" in page
+      and "<h2>TESTBOX MeshBox</h2>" in page
+      and '<tr><th>MeshCore</th><td>TESTBOX mc</td><td class="num">433.500 MHz</td></tr>'
+      in page
       and "DK0MAV" not in page, page[:300])
 dfl = os.path.join(td, "default.html")
 old_out = mn.HTML_OUT
@@ -175,7 +177,9 @@ with open(dfl, encoding="utf-8") as f:
     dpage = f.read()
 check("t7 default page byte-for-byte in the old DK0MAV identity",
       "<title>DK0MAV MeshCore Neighbors</title>" in dpage
-      and "<h2>DK0MAV mc&sup2;-Peine-Node &mdash; MeshCore: Amateurfunk Peine FTZ, 869.618 MHz" in dpage)
+      and "<h2>DK0MAV mc&sup2;-Peine-Node</h2>" in dpage
+      and '<tr><th>MeshCore</th><td>Amateurfunk Peine FTZ</td><td class="num">869.618 MHz</td></tr>'
+      in dpage)
 
 # ---------------------------------------------------------------- t8 helpers
 check("t8 tty helpers default to TTY_SYS_GLOB without crashing (empty tree ok)",

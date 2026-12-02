@@ -122,7 +122,9 @@ ov = engine_with_cfg({"net_heal": {"iface": "wlan1", "after_min": 2, "cooldown_m
                                    "max_attempts": 1, "keep_min": 60}})
 check("t2 overlay applies every threshold",
       ov.NET_HEAL == {"iface": "wlan1", "after_min": 2, "cooldown_min": 3,
-                      "max_attempts": 1, "keep_min": 60}, json.dumps(ov.NET_HEAL))
+                      "max_attempts": 1, "keep_min": 60,
+                      "reboot_as_last_resort": False, "max_reboots_per_episode": 1},
+      json.dumps(ov.NET_HEAL))
 ov_bad = engine_with_cfg({"net_heal": {"iface": 7, "after_min": 0, "cooldown_min": -5,
                                        "max_attempts": "two", "keep_min": 1}})
 check("t2 junk values fall back to the defaults",
@@ -405,10 +407,14 @@ allowed = set(mn.NET_HEAL_ALLOWED)
 bad = [(label, argv) for label, cmds in mn.NET_HEAL_LADDER for argv in cmds
        if not argv or argv[0] not in allowed]
 check("t20 every ladder command uses an allowlisted binary",
-      not bad and len(mn.NET_HEAL_LADDER) == 3, str(bad))
-check("t20 ladder steps have unique labels and non-empty cmd lists",
+      not bad and len(mn.NET_HEAL_LADDER) == 4, str(bad))
+check("t20 ladder steps have unique labels; only the F37 reboot rung has no argv",
       len({label for label, _ in mn.NET_HEAL_LADDER}) == len(mn.NET_HEAL_LADDER)
-      and all(cmds for _, cmds in mn.NET_HEAL_LADDER))
+      and [bool(cmds) for _, cmds in mn.NET_HEAL_LADDER] == [True, True, True, False]
+      and mn.NET_HEAL_LADDER[3][0] == "reboot")
+check("t20 systemctl stays off the command allowlist (it would open poweroff/halt)",
+      "systemctl" not in allowed and "shutdown" not in allowed
+      and "poweroff" not in allowed, str(sorted(allowed)))
 
 print(f"\nF36: {len(PASS)} checks passed")
 shutil.rmtree(td, ignore_errors=True)

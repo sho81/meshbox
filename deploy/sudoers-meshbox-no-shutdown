@@ -1,0 +1,16 @@
+# F37 — this box may be rebooted, never shut down.
+#
+# Install as /etc/sudoers.d/90-meshbox-no-shutdown, mode 440, then check with
+# `sudo visudo -c` (a broken sudoers file locks everyone out).
+#
+# The negations MUST sit in the same rule as the grant: sudo evaluates rules by
+# last match, so a separate deny file would simply be overridden by the
+# 010_pi-nopasswd grant above it.
+#
+# Why: a Pi 3 B+ has no Wake-on-LAN on its built-in Ethernet port and the PiUSV+
+# (firmware "v0.1.6 klu") has no wake register — after poweroff/halt/shutdown the
+# box is only reachable again by someone pulling the plug on site. A reboot costs
+# a minute of dashboard time, a shutdown costs the node.
+#
+# Sanctioned reboot path (the only one):  sudo systemctl reboot
+db4sjp  ALL=(ALL) NOPASSWD: ALL, !/usr/sbin/poweroff, !/usr/bin/poweroff, !/sbin/poweroff, !/usr/sbin/halt, !/usr/bin/halt, !/sbin/halt, !/usr/sbin/shutdown, !/usr/bin/shutdown, !/sbin/shutdown
