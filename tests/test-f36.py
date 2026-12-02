@@ -6,7 +6,8 @@
   t2  box-config overlay: thresholds applied, junk ignored, "iface": "" off
   t3  ladder argv: {iface} substituted, malformed cmds skipped
   t4  allowlist: a non-allowlisted binary is refused before anything runs
-  t5  run_privileged: sudo -n + absolute path, sleep in-process, missing tool -2
+  t5  run_privileged: sudo -n + absolute path, exit codes, sleep in-process, missing
+      tool -2 (tool lookup stubbed: a CI runner has no nmcli)
   t6  counting: four IPv4-less minutes do nothing, the fifth runs ladder step 1
   t7  cooldown: no second step inside the window, step 2 after it
   t8  escalation stops at the end of the ladder until the link comes back
@@ -170,6 +171,11 @@ def fake_run_fail(argv, **kw):
     return FakeCompleted(3, err="nope")
 
 
+# Tool lookup stubbed for the argv/exit-code checks: the CI runner has no nmcli
+# (and no brcmfmac tooling), and a None there means -2 before anything is run —
+# these checks are about the argv shape and the exit code, not about the host.
+old_tool = mn._net_heal_tool
+mn._net_heal_tool = lambda name: "/usr/bin/" + name
 mn.subprocess.run = fake_run_ok
 rc = mn.run_privileged(["ip", "link", "set", "wlan0", "down"], timeout=5)
 path0 = seen[0][0][2] if seen else ""
@@ -184,12 +190,15 @@ rc_fail = mn.run_privileged(["nmcli", "con", "up", "id", "x"], timeout=5)
 check("t5 a failing command returns its exit code and warns with its stderr",
       rc_fail == 3 and any("rc=3" in m and "nope" in m for m in calls_log), str(seen))
 mn.subprocess.run = real_run
-old_tool = mn._net_heal_tool
 mn._net_heal_tool = lambda name: None
 check("t5 allowlisted but missing binary -> -2 with a warning",
       mn.run_privileged(["modprobe", "brcmfmac"]) == -2
       and any("not found" in m for m in calls_log))
 mn._net_heal_tool = old_tool
+check("t5 real tool lookup resolves from NET_HEAL_TOOL_DIRS only",
+      all(mn._net_heal_tool(t) in [os.path.join(d, t) for d in mn.NET_HEAL_TOOL_DIRS]
+          for t in ("ip", "sh"))
+      and mn._net_heal_tool("net-heal-no-such-tool") is None)
 check("t5 sleep runs in-process (no subprocess), clamped to sane values",
       (seen.clear(), mn.run_privileged(["sleep", "0"]))[1] == 0 and not seen)
 mn.log = old_log

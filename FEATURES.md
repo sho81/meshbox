@@ -467,7 +467,7 @@ drilled deliberately on 2026-12-01 by pre-setting `episode_attempts: 2` in a thr
 `nmcli device connect wlan0` returned 0 and drove a full re-activation (ip-config → ip-check →
 secondaries → activated, fresh DHCP, same lease) for a few seconds of blip on a healthy link.
 
-Regression suite: `test-f36.py` (41 checks: IPv4/absent/gone detection,
+Regression suite: `test-f36.py` (42 checks: IPv4/absent/gone detection,
 overlay thresholds and junk fallback, `{iface}` substitution, allowlist
 rejection, `sudo -n` + absolute path, counting/cooldown/escalation/ladder
 exhaustion, recovery bookkeeping, stale and corrupt state files, broken

@@ -19,7 +19,7 @@ engine comments and test file names.
   `<state-dir>/net-heal.json`, a note under the network table (red outage + attempts), and a
   `net-heal …` tag in the ok-line. Trigger: the 2026-11-29 stall of `wlan0` (brcmfmac stopped
   answering after the AP moved to a DFS channel — 26 h without IPv4 while the page kept showing it);
-  new `tests/test-f36.py` (41 checks)
+  new `tests/test-f36.py` (42 checks)
 
 ## 2026-11-28
 
