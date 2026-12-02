@@ -1,5 +1,7 @@
 # meshbox — live dashboard for a MeshCore repeater on a Raspberry Pi
 
+[![tests](https://github.com/sho81/meshbox/actions/workflows/test.yml/badge.svg)](https://github.com/sho81/meshbox/actions/workflows/test.yml)
+
 Self-contained web dashboard for a [MeshCore](https://github.com/meshcore-dev/MeshCore)
 amateur-radio repeater ("meshbox") on a Raspberry Pi: a cron job probes the repeater
 over its serial console every minute and publishes a static, auto-refreshing HTML page
