@@ -41,6 +41,7 @@ mk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mk)
 
 PASS = []
+FAILS = []
 
 
 def check(name, cond, info=""):
@@ -48,6 +49,7 @@ def check(name, cond, info=""):
         PASS.append(name)
     else:
         print(f"FAIL {name} {info}")
+        FAILS.append(name)
 
 
 # --- payload fixtures ---------------------------------------------------------
@@ -198,3 +200,7 @@ check("t7b chronological sort of names",
 
 srv.shutdown()
 print(f"F33 {len(PASS)} checks passed")
+
+# A printed FAIL has to make the build red, not only the log.
+import sys as _sys
+_sys.exit(1 if FAILS else 0)

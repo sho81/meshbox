@@ -35,6 +35,7 @@ mn = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mn)
 
 PASS = []
+FAILS = []
 
 
 def check(name, cond, info=""):
@@ -42,6 +43,7 @@ def check(name, cond, info=""):
         PASS.append(name)
     else:
         print(f"FAIL {name} {info}")
+        FAILS.append(name)
 
 
 # --- t1 regex shapes ---------------------------------------------------------
@@ -108,3 +110,7 @@ with tempfile.TemporaryDirectory() as td:
           devs[key]["label"] == "NESDR SMArt v5")
 
 print(f"F34 {len(PASS)} checks passed")
+
+# A printed FAIL has to make the build red, not only the log.
+import sys as _sys
+_sys.exit(1 if FAILS else 0)

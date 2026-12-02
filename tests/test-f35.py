@@ -40,6 +40,7 @@ spec.loader.exec_module(mn)
 
 NOW = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
 PASS = []
+FAILS = []
 LOGS = []
 mn.log = lambda msg: LOGS.append(msg)
 
@@ -49,6 +50,7 @@ def check(name, cond, info=""):
         PASS.append(name)
     else:
         print(f"FAIL {name} {info}")
+        FAILS.append(name)
 
 
 def setup(td, auto=None, manual=None, box=None):
@@ -121,3 +123,7 @@ with tempfile.TemporaryDirectory() as td:
           table[:400])
 
 print(f"F35 {len(PASS)} checks passed")
+
+# A printed FAIL has to make the build red, not only the log.
+import sys as _sys
+_sys.exit(1 if FAILS else 0)
