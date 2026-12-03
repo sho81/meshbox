@@ -2765,12 +2765,15 @@ def boot_guard(now_utc, cfg=None, history_path=BOOT_HISTORY_FILE,
     if cur is None:
         prev = boots[-1] if boots else None
         if prev is not None:
-            # This boot's uptime is an upper bound for the previous one: at the
-            # first pass after the reset it is the freshest reading of when the
-            # old boot ended — better than whatever the old boot last logged.
-            prev["lifetime_s"] = int(uptime) if isinstance(uptime, (int, float)) else \
-                prev.get("lifetime_s")
-            prev["lifetime_epoch"] = now_epoch
+            # Backfill only a lifetime that was never measured. A healthy long boot
+            # that ends in a clean reboot already carries an honest per-minute
+            # reading; overwriting it with this boot's fresh uptime (the DK0MAV
+            # proof reboot 2026-12-03 turned 22 h into 49 s) would invent a short
+            # boot, and two honest ones plus that phantom already read as a storm.
+            # An upper bound is only useful when nothing better is known.
+            if prev.get("lifetime_s") is None and isinstance(uptime, (int, float)):
+                prev["lifetime_s"] = int(uptime)
+                prev["lifetime_epoch"] = now_epoch
         boots.append({"boot_id": bid or "?", "started_epoch": started_epoch,
                       "started": started.strftime("%Y-%m-%d %H:%M:%S UTC") if started else now_iso,
                       "seen_epoch": now_epoch, "lifetime_s": None,

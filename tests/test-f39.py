@@ -12,7 +12,8 @@ clocks are wrong in exactly the situation the guard has to catch.
 
   t1  first pass records exactly one boot entry (no lifetime yet, no lock)
   t2  further passes in the same boot add nothing and fill the lifetime
-  t3  a new boot id backfills the previous lifetime, clock skew is flagged
+  t3  an unmeasured previous boot is backfilled, a measured lifetime is kept;
+      an unsynchronised clock is flagged
   t4  history stays capped at keep_boots
   t5  missing / damaged history file is survived
   t6  boot_storm(): the span comes from durations, unreadable durations count
@@ -138,13 +139,40 @@ check("t2 a pass inside the same boot adds no entry and refreshes no clock",
 
 # --------------------------------------------- t3 the next boot, plus a bad clock
 st4, _, _ = guard("boot-B", 45, tag="t1", hist=hist1, lock=lock1)
-check("t3 the previous boot gets its lifetime from the new boot's uptime",
-      len(st4["boots"]) == 2 and st4["boots"][0]["lifetime_s"] == 45
+check("t3 a measured lifetime beats the new boot's uptime (150 s stays 150 s)",
+      len(st4["boots"]) == 2 and st4["boots"][0]["lifetime_s"] == 150
       and st4["boots"][1]["boot_id"] == "boot-B", json.dumps(st4["boots"]))
+histU = os.path.join(td, "unmeasured.json")
+mn.save_boot_history({"boots": [{"boot_id": "boot-U", "started_epoch": 1,
+                                 "started": "?", "seen_epoch": 2,
+                                 "lifetime_s": None}]}, histU)
+stU2, _, _ = guard("boot-V", 45, tag="t1", hist=histU, lock=os.path.join(td, "unmeasured.lock"))
+check("t3 an unmeasured boot is backfilled from the next boot's uptime",
+      stU2["boots"][0]["lifetime_s"] == 45, json.dumps(stU2["boots"]))
 st5, _, _ = guard("boot-C", 90000, tag="t1", hist=hist1, lock=lock1)
 check("t3 an unsynchronised clock is flagged on the record (no RTC here)",
       st5["boots"][-1]["clock_slewed"] is True
       and not st5["boots"][-2]["clock_slewed"], json.dumps(st5["boots"]))
+
+# ------------------------- t3b a measured lifetime is never replaced by the next boot
+# The proof reboot on DK0MAV (2026-12-03) exposed this: a 22 h boot ended in a
+# clean reboot, and the next pass overwrote its honest 79954 s with the fresh
+# uptime of the new boot (49 s). Two healthy boots plus that phantom short boot
+# read as a storm — the guard would have locked the box after one legitimate
+# reboot. Backfilling is for unmeasured boots only.
+histB, lockB = paths("t3b")
+guard("boot-X", 80000, tag="t3b", hist=histB, lock=lockB)
+guard("boot-X", 80050, tag="t3b", hist=histB, lock=lockB)   # honest per-minute reading
+stB1, _, _ = guard("boot-Y", 49, tag="t3b", hist=histB, lock=lockB)
+check("t3b the measured lifetime of a cleanly rebooted boot survives (no phantom short boot)",
+      stB1["boots"][0]["lifetime_s"] == 80050, json.dumps(stB1["boots"]))
+check("t3b no rescue lock from a single legitimate reboot",
+      stB1["rescue"] is None and stB1["guard_tripped"] is False,
+      json.dumps({k: stB1[k] for k in ("rescue", "guard_tripped", "storm_boots")}))
+stB2, _, _ = guard("boot-Z", 55, tag="t3b", hist=histB, lock=lockB)
+check("t3b only a never-measured boot is backfilled; the measured 80050 s stays untouched",
+      [e["lifetime_s"] for e in stB2["boots"]] == [80050, 55, None],
+      json.dumps(stB2["boots"]))
 
 # ---------------------------------------------------------- t4 keep_boots cap
 capped = dict(CFG, keep_boots=5)
@@ -430,6 +458,11 @@ check("t18 boot-journal-snapshot.py compiles", rc_c.returncode == 0,
 
 # fake journalctl: one json line naming the previous boot (a NEW id per probe,
 # like the real thing after a reboot), then plain text lines
+def fake_bid(n):
+    return "%08d" % n + "cafe" + "0" * 40      # a boot id as journalctl prints it
+
+
+BOOTID_FAKE = fake_bid(1)
 fake_jc = os.path.join(td, "fake-journalctl")
 jc_n = os.path.join(td, "jc-count")
 with open(fake_jc, "w", encoding="utf-8") as f:
@@ -437,12 +470,35 @@ with open(fake_jc, "w", encoding="utf-8") as f:
             f'n=$(cat {jc_n} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {jc_n}\n'
             'if [ "$2" = "-1" ] && [ "$3" = "--no-pager" ] && [ "$4" = "-o" ] '
             '&& [ "$5" = "json" ]; then\n'
-            '  printf \'{"__BOOT_ID":"%08dcafe000000000000000000000000000000000000'
-            '000000000000"}\\n\' "$n"\n'
+            '  printf \'{"_BOOT_ID":"%08dcafe' + "0" * 40 + '"}\\n\' "$n"\n'
             'else\n'
             '  echo "2026-12-06T03:16:02+00:00 raspi-mesh kernel: boot died here"\n'
             'fi\n')
 os.chmod(fake_jc, 0o755)
+fake_jc2 = os.path.join(td, "fake-journalctl-2")
+with open(fake_jc2, "w", encoding="utf-8") as f:
+    f.write('#!/bin/sh\n'
+            'if [ "$2" = "-1" ]; then\n'
+            '  printf \'{"__BOOT_ID":"' + BOOTID_FAKE + '"}\\n\'\n'
+            'else\n'
+            '  echo "2026-12-06T03:16:02+00:00 raspi-mesh kernel: boot died here"\n'
+            'fi\n')
+os.chmod(fake_jc2, 0o755)
+# The fake above speaks the real systemd 257 dialect (`_BOOT_ID`, one underscore);
+# the unit test below pins that the probe understands it. Import happens here and
+# the module reads BJS_JOURNALCTL at import time, so the environment is set first.
+sys.path.insert(0, os.path.dirname(os.path.abspath(snap_src)))
+os.environ.update(BJS_JOURNALCTL=fake_jc, BJS_OUT_DIR=os.path.join(td, "probe-only"))
+import importlib
+bjs = importlib.import_module("boot-journal-snapshot")
+pid_1 = bjs.previous_boot_id().lower()
+os.environ["BJS_JOURNALCTL"] = fake_jc2      # same output, `__BOOT_ID` spelling
+importlib.reload(bjs)
+pid_2 = bjs.previous_boot_id().lower()
+check("t18 the probe reads the boot id in either spelling (systemd 257 prints _BOOT_ID)",
+      pid_1.endswith("cafe" + "0" * 40) and pid_2 == BOOTID_FAKE,
+      f"{pid_1} vs {pid_2}")
+del os.environ["BJS_JOURNALCTL"], os.environ["BJS_OUT_DIR"]   # the loop below sets its own
 sticks = os.path.join(td, "stick", "boots")
 env = dict(os.environ, BJS_OUT_DIR=sticks, BJS_JOURNALCTL=fake_jc, BJS_KEEP="2")
 rc_away = subprocess.run([sys.executable, snap_src], env=env,

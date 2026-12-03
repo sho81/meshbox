@@ -48,7 +48,14 @@ def read_first_line(path):
 
 
 def previous_boot_id():
-    """Boot id of the boot before this one ("" when the journal has none)."""
+    """Boot id of the boot before this one ("" when the journal has none).
+
+    Field name with a twist: systemd 257 (Debian 13 on this box) prints the boot
+    id of a `-b -1` entry as `_BOOT_ID` - one underscore - while journalctl's own
+    driver lines carry `__BOOT_ID`. Reading only the double form silently made
+    this service report "no previous boot" on a box whose journal was perfectly
+    readable. Both spellings are accepted.
+    """
     try:
         p = subprocess.run([JOURNALCTL, "-b", "-1", "--no-pager", "-o", "json",
                             "--lines", "1"], capture_output=True, text=True, timeout=60)
@@ -57,9 +64,10 @@ def previous_boot_id():
         return ""
     for line in p.stdout.splitlines():
         try:
-            bid = json.loads(line).get("__BOOT_ID", "")
+            rec = json.loads(line)
         except ValueError:
             continue
+        bid = rec.get("_BOOT_ID") or rec.get("__BOOT_ID") or ""
         if bid:
             return bid
     return ""
