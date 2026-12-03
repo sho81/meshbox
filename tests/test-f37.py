@@ -956,6 +956,17 @@ check("t34 the sudoers artifact denies all three commands and grants no shutdown
       and all("!" + p in open(sudoers, encoding="utf-8").read()
               for p in ("/usr/sbin/poweroff", "/usr/sbin/halt", "/usr/sbin/shutdown"))
       and "NOPASSWD" in open(sudoers, encoding="utf-8").read(), sudoers)
+sysctl = os.path.join("deploy", "sysctl.d-95-meshbox-panic.conf")
+sys_lines = [ln.strip() for ln in open(sysctl, encoding="utf-8").read().splitlines()
+             if ln.strip() and not ln.lstrip().startswith("#")]
+check("t34 the sysctl artifact reboots on a panic but never promotes an Oops",
+      os.path.isfile(sysctl) and "kernel.panic = 10" in sys_lines
+      and not any("panic_on_oops" in ln for ln in sys_lines), json.dumps(sys_lines))
+check("t34 F39 rescue blocks automatic reboots, so a panic series is bounded",
+      mn.boot_guard_blockers(None) == []
+      and "rescue lock" in " ".join(mn.boot_guard_blockers({"at_epoch": 1, "boots": 3,
+                                                            "span_s": 120})),
+      json.dumps(mn.boot_guard_blockers({"at_epoch": 1, "boots": 3, "span_s": 120})))
 
 # --------------------------------------------- t40 pairing that survives the clock
 # No RTC on this box: right after a boot `now - uptime` can be *earlier* than the
