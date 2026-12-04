@@ -104,18 +104,18 @@ CFG.update({"dry_run": False, "window_dow": 6, "window_hm": (3, 15),
             "window_tolerance_min": 90, "max_per_week": 1, "min_interval_h": 20,
             "bat_min_mv": 3800, "soc_max_c": 70, "min_free_mb": 150,
             "max_stale_s": 120, "mark_keep_min": 1440,
-            "reserved_v4": "192.168.2.195"})
+            "reserved_v4": "198.51.100.20"})
 
 
 def nets_with_v4(v4=True, iface="wlan0"):
     """Minimal network_info()-shaped snapshot (same helper as the F36 suite)."""
-    return {"ifaces": [{"iface": "eth0", "state": "UP", "mac": "b8:27:eb:ea:61:d8",
-                        "v4": [{"addr": "192.168.3.10", "prefix": 24}], "v6": [],
+    return {"ifaces": [{"iface": "eth0", "state": "UP", "mac": "02:00:00:00:00:01",
+                        "v4": [{"addr": "192.0.2.10", "prefix": 24}], "v6": [],
                         "default": False},
-                       {"iface": iface, "state": "UP", "mac": "b8:27:eb:bf:34:8d",
-                        "v4": ([{"addr": "192.168.2.195", "prefix": 24}] if v4 else []),
+                       {"iface": iface, "state": "UP", "mac": "02:00:00:00:00:02",
+                        "v4": ([{"addr": "198.51.100.20", "prefix": 24}] if v4 else []),
                         "v6": [], "default": True}],
-            "default": {"gateway": "192.168.2.1", "dev": iface}, "statics": []}
+            "default": {"gateway": "198.51.100.1", "dev": iface}, "statics": []}
 
 
 UPS = {"stale_s": 5, "volts": {"U_Bat": 4191, "I_Rasp": 715}}
@@ -890,19 +890,19 @@ for f in (dry_st, dry_st.replace(".json", "-marker.json")):
 check("t39 no address reservation is configured by default",
       mn.REBOOT_DEFAULTS.get("reserved_v4") == "")
 check("t39 the snapshot's addresses are readable for the gate",
-      mn.net_v4_addrs(nets_with_v4(True)) == ["192.168.2.195", "192.168.3.10"]
-      or mn.net_v4_addrs(nets_with_v4(True)) == ["192.168.3.10", "192.168.2.195"],
+      mn.net_v4_addrs(nets_with_v4(True)) == ["198.51.100.20", "192.0.2.10"]
+      or mn.net_v4_addrs(nets_with_v4(True)) == ["192.0.2.10", "198.51.100.20"],
       json.dumps(mn.net_v4_addrs(nets_with_v4(True))))
 no_addr = dict(CFG, reserved_v4="")
 b = mn.reboot_blockers(nets_with_v4(True), UPS, TEMPS, SUN, no_addr,
                        {"down_runs": 0}, 900)
 check("t39 without a reservation the policy names the missing prerequisite",
       any("reserved address" in x for x in b), json.dumps(b))
-other_addr = dict(CFG, reserved_v4="192.168.2.196")
+other_addr = dict(CFG, reserved_v4="198.51.100.21")
 b = mn.reboot_blockers(nets_with_v4(True), UPS, TEMPS, SUN, other_addr,
                        {"down_runs": 0}, 900)
 check("t39 a reservation the box does not use stops the reboot too",
-      any("192.168.2.196" in x for x in b), json.dumps(b))
+      any("198.51.100.21" in x for x in b), json.dumps(b))
 check("t39 with the reserved address in use the gate is silent",
       not any("reserved" in x for x in mn.reboot_blockers(
           nets_with_v4(True), UPS, TEMPS, SUN, CFG, {"down_runs": 0}, 900)))

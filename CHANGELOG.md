@@ -4,6 +4,30 @@ Deploy log by date. Feature-by-feature documentation lives in
 [FEATURES.md](FEATURES.md); the F-numbers there are the same IDs you find in
 engine comments and test file names.
 
+## 2026-12-04
+
+- F41: **package source over Hamnet** — artifacts and engine view in the repo, **nothing
+  deployed on any machine yet**. One cache host, one lane (decision of this date): apt-cacher-ng
+  on the SDR Pi at home, reached from the Hamnet through a port-forward on our gateway node;
+  the drafted second lane to the smart-home Pi (`:3143`) was rejected — it would have hung
+  on the same airOS node. New in `deploy/`: `apt-cacher-ng-meshbox.conf`,
+  `apt-proxy.conf.example`, `meshbox-apt-proxy-select.sh`, `apt.conf.d-99-meshbox-hamcache`,
+  `nft-meshbox-aptcache.nft`. The engine gained a read-only `Package source` block
+  (`apt-proxy.json` → page + ok-line); it never probes a proxy itself, so no cron minute is
+  spent on the radio. Plain `http` only (AFuV § 16: nothing encrypted on the Hamnet path, and
+  apt's signatures already carry the integrity), no `unattended-upgrades`, no route or
+  interface on the box. New `tests/test-f41.py` (68 checks) + CI step. Pending before
+  anything runs: install on the cache host, the airOS port-forward (operator), the drop-in
+  on the box.
+- Privacy of this repository: it is public, so it may carry the mechanism but never the
+  station. Every address in code, docs and tests is now an example from the RFC 5737
+  documentation ranges, every MAC is locally administered (`02:…`), machine names are
+  placeholders, and the other operators' callsigns are gone. Which cache host sits behind
+  which address comes from `apt_source_names` in `box-config.json` instead of the source.
+  `tests/test-f41.py` (t24) fails the build when a site address (a `192.168/16` address or a
+  `44.x` host more specific than the public aggregate prefixes) or a real MAC appears
+  anywhere in the tree.
+
 ## 2026-12-02
 
 - F37: **reboot policy** — first run on DK0MAV, and the first run taught more than
@@ -39,11 +63,11 @@ engine comments and test file names.
   t37); a dry-run used to leave an attempt behind (t38); boot pairing used
   `now - uptime`, which is meaningless before the first time sync (t40).
 - F37 prerequisite learned from the same drill: the box answered under a different
-  address afterwards (`192.168.2.195` → `192.168.2.24`), so both access paths were
+  address afterwards (`198.51.100.20` → `198.51.100.24`), so both access paths were
   gone at once. `reboot.reserved_v4` is now a hard gate — policy blocks and
   `reboot_execute()` refuses without it (t39). Before F37 goes live on DK0MAV:
-  DHCP reservation `B8:27:EB:BF:34:8D` → `192.168.2.195` at the router
-  (with DH8GHH/DG3AKE), then `reserved_v4` in `box-config.json`.
+  DHCP reservation `02:00:00:00:00:02` → `198.51.100.20` at the router
+  (with the site's other operators), then `reserved_v4` in `box-config.json`.
 - Rollback of the F37 hardening on DK0MAV the same day: `kernel.panic_on_oops=1`
   (sysctl file → `/root/95-meshbox-panic.conf.disabled`) and the BCM2835 watchdog
   (`systemctl stop/disable/mask watchdog`, `/etc/watchdog.conf` →
@@ -53,7 +77,7 @@ engine comments and test file names.
   lockup also turn a busy boot into a reset, and a reset costs a box on battery a
   DHCP round it may not win. The sudoers deny-rule stays in place.
 - Recovery after the storm: the box was unreachable from 16:07 UTC and came back
-  on its own at 18:16 UTC, since then stable on `192.168.2.195` (wlan0 profile
+  on its own at 18:16 UTC, since then stable on `198.51.100.20` (wlan0 profile
   *Curiosity*), dashboard 200, cron healthy, `U_Bat` 4215 mV / `U_Ext` 13.0 V /
   `throttled=0x0`. The fixed engine (`6b5c4bf6…`, previous `7429f11f…` kept as
   `.bak-20261202-f37b`) is installed with F37 off (`enable: false`,

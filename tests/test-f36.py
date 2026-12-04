@@ -77,15 +77,15 @@ STATE = os.path.join(td, "net-heal.json")
 
 def nets_with_v4(v4=True, iface="wlan0", drop=False):
     """Minimal network_info()-shaped snapshot."""
-    wl = {"iface": iface, "state": "UP", "mac": "b8:27:eb:bf:34:8d",
-          "v4": ([{"addr": "192.168.2.195", "prefix": 24, "dynamic": True,
+    wl = {"iface": iface, "state": "UP", "mac": "02:00:00:00:00:02",
+          "v4": ([{"addr": "198.51.100.20", "prefix": 24, "dynamic": True,
                    "lease_s": 3000}] if v4 else []),
           "v6": [], "default": True}
     return {"ifaces": ([] if drop else
-                       [{"iface": "eth0", "state": "UP", "mac": "b8:27:eb:ea:61:d8",
-                         "v4": [{"addr": "192.168.3.10", "prefix": 24}], "v6": [],
+                       [{"iface": "eth0", "state": "UP", "mac": "02:00:00:00:00:01",
+                         "v4": [{"addr": "192.0.2.10", "prefix": 24}], "v6": [],
                          "default": False}, wl]),
-            "default": {"gateway": "192.168.2.1", "dev": iface}, "statics": []}
+            "default": {"gateway": "198.51.100.1", "dev": iface}, "statics": []}
 
 
 class Runner:

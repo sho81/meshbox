@@ -12,6 +12,15 @@ Built for the **DK0MAV mc²-Peine-Node** (869.618 MHz repeater + MeshCom unit on
 Raspi), but the engine only needs a MeshCore repeater on a serial port and a handful
 of paths you can adapt.
 
+**This repo is public, so it carries the mechanism and never the station.** Addresses in
+the code, docs and tests are examples from the RFC 5737 documentation ranges
+(`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), MACs are locally administered
+(`02:…`), and machine names are placeholders. Real addressing, host names and MACs live in
+the box's own `box-config.json` and in the private plans on our NAS. `tests/test-f41.py`
+(t24) fails the build when a site address (a `192.168/16` address or a specific `44.x`
+Hamnet host) or a real MAC appears anywhere in the tree — Hamnet *aggregate* prefixes like
+`44.0.0.0/9` are public facts about AMPRnet and stay.
+
 ## What the page shows
 
 | Section | Content |
@@ -28,12 +37,13 @@ of paths you can adapt.
 | **PiUPS+ / Power** | UPS status bits + five traced electrical readings, parsed from the piupsmonitor daemon's debug log tail — zero extra I²C traffic |
 | **Network self-heal** | watchdog for the tracked interface: N minutes without IPv4 escalate through a ladder (`link down/up` → NM connection re-up → …), optionally ending in a reboot as fourth rung; one cron-minute per step, record in `net-heal.json` (F36/F37) |
 | **Reboot policy + boot guard** | demand-driven reboots for a pending kernel inside one maintenance window, all health gates green, budgeted — and a boot guard that notices a reboot storm (three boots within 20 min of boot time, measured from `/proc/uptime`, no RTC needed) and locks every automatic reboot behind `rescue.lock` until a human clears it; boot history on the page and, via a oneshot unit, one journal per boot archived on the USB stick (F37/F38/F39) |
+| **Package source** | the box has no internet of its own: while it stands at its site it fetches packages through one apt-cacher-ng behind Hamnet. A selector probes the two addresses of that one cache host (home LAN when the box is here, Hamnet address when it is there), writes the apt drop-in and records the choice in `apt-proxy.json`; the page then names the active source, when it was chosen, how old the fetched index is and what each candidate's probe said (F41) |
 
 All tables are sortable (third click restores device order) and pre-sorted with visible
 sort indicators — the nodes table opens sorted by Last seen (freshest first). Timestamps
 tick live in the browser. The features carry stable internal
-change IDs (F1–F39) which also appear in engine comments and test file names — decoded
-in [FEATURES.md](FEATURES.md).
+change IDs (F1–F41, F40 unused) which also appear in engine comments and test file
+names — decoded in [FEATURES.md](FEATURES.md).
 
 One engine file can serve several boxes (F27): an optional `box-config.json`
 next to the script overrides page title, station identity, serial port family
@@ -119,6 +129,7 @@ python3 tests/test-f36.py mesh-neighbors.py
 python3 tests/test-f37.py mesh-neighbors.py
 python3 tests/test-f38.py mesh-neighbors.py
 python3 tests/test-f39.py mesh-neighbors.py
+python3 tests/test-f41.py mesh-neighbors.py
 ```
 
 All suites run on every push via GitHub Actions (`.github/workflows/test.yml`).

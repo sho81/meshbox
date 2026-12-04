@@ -1,0 +1,36 @@
+# F41 — proxy candidates for the DK0MAV meshbox, first REACHABLE line wins.
+# Copy to /etc/meshbox/apt-proxy.conf on the box; read by
+# /usr/local/bin/meshbox-apt-proxy-select.sh, which runs inside the maintenance
+# window right before `apt-get update` (never as a timer).
+#
+# Format: one `host:port' per line, optional trailing comment after #. Empty lines
+# and comments are skipped. The order IS the priority.
+#
+# THE ADDRESSES BELOW ARE EXAMPLES from the RFC 5737 documentation ranges: this repo
+# is public, so the real LAN and Hamnet addresses of a station go on the box, never
+# into git. Put yours where the examples stand.
+#
+# WHY A LIST AT ALL: apt has no fallback list — `Acquire::http::Proxy' is a single
+# value. And the right value depends on where the box physically stands (plan F41
+# § 2): at home the cache host's LAN address (198.51.100.30) is ~40x faster and costs
+# no radio time; at the site the local LAN is someone else's (198.51.101.0/24 there),
+# ARP goes nowhere, and only a 44 address reaches anything. The selector probes,
+# picks, and tells the page about it.
+#
+# TWO entries, ONE cache host — decided 2026-12-04: both candidates lead to the same
+# machine, and a second cache host would still hang on the same airOS node, so it
+# would guard nothing while adding a service, a config and a rule to maintain
+# (plan F41 § 9).
+
+198.51.100.30:3142   # cache host on the home LAN (only reachable when the box stands there)
+203.0.113.30:3142    # same cache host, its Hamnet (44) address, reached through a
+                     # port-forward on the node the box uplinks to (the site path)
+
+# FORBIDDEN on purpose, keep them out:
+#   <the 44 address of the node the box uplinks to>:*
+#                     that node's LAN side is 192.0.2.0/24 — the box's own
+#                     mesh-client net. The request would arrive back at the box;
+#                     making it work would mean routing between the box's interfaces,
+#                     and the box must stay an endpoint (plan F41 § 10.2)
+#   198.51.100.20:*   the box itself (its own address — a proxy pointing at the box)
+#   any :3143         the second lane to the second machine was rejected (plan F41 § 9)

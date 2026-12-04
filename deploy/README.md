@@ -33,6 +33,68 @@ files **next to the script on the box**, none of it in git:
 Identity/branding strings (callsigns, station names, QRGs) stay on the box;
 this repo only carries the mechanism and these placeholders.
 
+## Package source over Hamnet (F41)
+
+The box has no internet of its own. While it stands at its site it gets its packages from
+**one** apt-cacher-ng on the cache host, reached either over the home LAN or through the Hamnet —
+plain `http`, no TLS, because nothing may be encrypted on the Hamnet path and apt's signed
+`InRelease` already carries the integrity. Plan: `DK0MAV-Apt-Cache-Hamnet-Plan-F41.md`.
+
+| File in this folder | Goes to | Purpose |
+| --- | --- | --- |
+| `apt-cacher-ng-meshbox.conf` | `<cache host>:/etc/apt-cacher-ng/local.conf` | the cache itself: `ForceManaged: 1`, the three repositories the box uses, rate cap, age/keep, no CONNECT tunnel |
+| `nft-meshbox-aptcache.nft` | `<cache host>:/etc/nftables.conf` (or a boot script) | source ACL (Hamnet prefixes + home LAN, never `44/8`), connection rate limit, MSS clamp — the three things airOS cannot do |
+| `apt-proxy.conf.example` | box:`/etc/meshbox/apt-proxy.conf` | the two candidates, order = priority |
+| `meshbox-apt-proxy-select.sh` | box:`/usr/local/bin/` | probes the list, writes the apt drop-in, records `apt-proxy.json` for the page |
+| `apt.conf.d-99-meshbox-hamcache` | box:`/etc/apt/apt.conf.d/` | starting point the selector overwrites; safe default (no proxy), archives on the USB stick |
+
+The addresses in `apt-proxy.conf.example` are RFC 5737 examples — this repo is public, so the
+real LAN and Hamnet addresses go on the box (and in the plan), never into git. The same rule
+covers names: the dashboard learns which machine hides behind an address from
+`"apt_source_names"` in `box-config.json`, and the selector takes it from
+`MESHBOX_APT_CACHE_HOST`.
+
+**Cache host (the machine that runs apt-cacher-ng, once):**
+
+```bash
+sudo apt-get install -y apt-cacher-ng                    # Debian: 3.7.x
+sudo install -m 0644 apt-cacher-ng-meshbox.conf /etc/apt-cacher-ng/local.conf
+# the stock file MUST go: its ~12 Remap- lines merge with ours, a drop-in cannot close them
+sudo mv /etc/apt-cacher-ng/acng.conf /etc/apt-cacher-ng/acng.conf.dpkg-dist
+sudo install -m 0644 nft-meshbox-aptcache.nft /etc/nftables.conf
+sudo nft -c -f /etc/nftables.conf && sudo systemctl enable --now nftables
+sudo systemctl restart apt-cacher-ng
+```
+
+Check what the daemon really read (an empty value in a config file can mean "unset"):
+
+```bash
+sudo /usr/lib/apt-cacher-ng/acngtool printvar ForceManaged PassThroughPattern Remap- CacheDir
+df -m /var/cache/apt-cacher-ng                             # feed this to --cache-disk below
+```
+
+Set `AdminAuth` in `/etc/apt-cacher-ng/security.conf` before anyone opens
+`http://<host>:3142/acng-report.html`: the admin buttons on that page are unauthenticated as
+shipped. Keep the password out of git, like every other secret here.
+
+**Maintenance window (on the box, as root — never a timer):**
+
+```bash
+/usr/local/bin/meshbox-apt-proxy-select.sh            # picks the reachable candidate, rc 1 = nobody home
+apt-get update
+/usr/local/bin/meshbox-apt-proxy-select.sh --note-index    # records how fresh the index is
+apt-get -s upgrade | head                              # look before installing
+```
+
+The cache's own disk is not visible from the box, so the number is read where it lives and
+typed in — on the cache host: `df -m /var/cache/apt-cacher-ng`, then on the box
+`meshbox-apt-proxy-select.sh --cache-disk 42000`. It only feeds the dashboard row; nothing
+acts on it automatically, which is why `ExThreshold`/`KeepExtraVersions` do the real work.
+
+A pending kernel is then handled by the F37 policy, not here. Nothing in F41 reboots
+anything, and nothing in it may add a route or an interface to the box — the box stays an
+endpoint (the F41 suite fails the build if such a line appears).
+
 ## Name resolution + privacy
 
 The nodes table shows a display name per node — the **first 8 hex digits of

@@ -65,15 +65,15 @@ ADDR = [
                    {"family": "inet6", "local": "::1", "prefixlen": 128,
                     "scope": "host", "valid_lft": "forever"}]},
     {"ifname": "eth0", "index": 2, "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
-     "mac": "b8:27:eb:ea:61:d8",
-     "addr_info": [{"family": "inet", "local": "192.168.3.10", "prefixlen": 24,
+     "mac": "02:00:00:00:00:01",
+     "addr_info": [{"family": "inet", "local": "192.0.2.10", "prefixlen": 24,
                     "scope": "global", "valid_life_time": 4294967295},
                    {"family": "inet6", "local": "fe80::456f:2821:749c:bded",
                     "prefixlen": 64, "scope": "link", "valid_lft": "forever"}]},
     {"ifname": "wlan0", "index": 3, "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
-     "address": "b8:27:eb:bf:34:8d",
+     "address": "02:00:00:00:00:02",
      "addr_info": [
-         {"family": "inet", "local": "192.168.2.195", "prefixlen": 24,
+         {"family": "inet", "local": "198.51.100.20", "prefixlen": 24,
           "dynamic": True, "scope": "global", "valid_lft": 694542},
          {"family": "inet6", "local": "2a00:6020:4a83:2200:b025:2cad:f94f:c4ba",
           "prefixlen": 64, "dynamic": True, "scope": "global", "valid_lft": 2526},
@@ -85,14 +85,14 @@ ADDR = [
      "addr_info": []},
 ]
 ROUTES = [
-    {"dst": "default", "gateway": "192.168.2.1", "dev": "wlan0", "protocol": "dhcp",
-     "prefsrc": "192.168.2.195", "metric": 600},
-    {"dst": "44.0.0.0/9", "gateway": "192.168.3.1", "dev": "eth0", "protocol": "static",
+    {"dst": "default", "gateway": "198.51.100.1", "dev": "wlan0", "protocol": "dhcp",
+     "prefsrc": "198.51.100.20", "metric": 600},
+    {"dst": "44.0.0.0/9", "gateway": "192.0.2.1", "dev": "eth0", "protocol": "static",
      "metric": 100},
-    {"dst": "44.128.0.0/10", "gateway": "192.168.3.1", "dev": "eth0", "protocol": "static",
+    {"dst": "44.128.0.0/10", "gateway": "192.0.2.1", "dev": "eth0", "protocol": "static",
      "metric": 100},
-    {"dst": "192.168.2.0/24", "dev": "wlan0", "proto": "kernel", "scope": "link",
-     "src": "192.168.2.195", "metric": 600},
+    {"dst": "198.51.100.0/24", "dev": "wlan0", "proto": "kernel", "scope": "link",
+     "src": "198.51.100.20", "metric": 600},
 ]
 
 addr_p, route_p = os.path.join(td, "addr.json"), os.path.join(td, "route.json")
@@ -115,8 +115,8 @@ check("t1 lo dropped; eth0/wlan0/dummy0 kept, states from UP/LOWER_UP flags",
       and by_name["eth0"]["state"] == "UP" and by_name["dummy0"]["state"] == "up, no carrier",
       str(list(by_name)))
 check("t2 MAC from 'mac' or 'address' key; interface without MAC shows '-'",
-      by_name["eth0"]["mac"] == "b8:27:eb:ea:61:d8"
-      and by_name["wlan0"]["mac"] == "b8:27:eb:bf:34:8d"
+      by_name["eth0"]["mac"] == "02:00:00:00:00:01"
+      and by_name["wlan0"]["mac"] == "02:00:00:00:00:02"
       and by_name["dummy0"]["mac"] == "-",
       str({k: v["mac"] for k, v in by_name.items()}))
 check("t3 IPv6 scopes: global / ULA / link on wlan0, link on eth0",
@@ -132,26 +132,26 @@ check("t4 dynamic flag + leases from valid_lft AND valid_life_time keys",
       and by_name["wlan0"]["v6"][2]["dynamic"] and by_name["wlan0"]["v6"][2]["lease_s"] is None,
       str(by_name["wlan0"]))
 check("t5 default route (dst 'default') on wlan0 + badge flag only there",
-      nets["default"]["gateway"] == "192.168.2.1"
+      nets["default"]["gateway"] == "198.51.100.1"
       and by_name["wlan0"]["default"] and not by_name["eth0"]["default"],
       json.dumps(nets["default"]))
 check("t6 statics grouped by gw+dev, 44/8 tagged (Hamnet)",
-      nets["statics"] == ["44.0.0.0/9, 44.128.0.0/10 via 192.168.3.1 dev eth0 (Hamnet)"],
+      nets["statics"] == ["44.0.0.0/9, 44.128.0.0/10 via 192.0.2.1 dev eth0 (Hamnet)"],
       str(nets["statics"]))
 
 # newer iproute2 shape: dst null/absent for default, "proto" key, two defaults
 ROUTES2 = [
     {"dst": None, "gateway": "10.0.0.1", "dev": "eth1", "proto": "dhcp", "metric": 100},
-    {"dst": "default", "gateway": "192.168.2.1", "dev": "wlan0", "proto": "dhcp",
+    {"dst": "default", "gateway": "198.51.100.1", "dev": "wlan0", "proto": "dhcp",
      "metric": 600},
-    {"dst": "44.0.0.0/9", "gateway": "192.168.3.1", "dev": "eth0", "proto": "static"},
+    {"dst": "44.0.0.0/9", "gateway": "192.0.2.1", "dev": "eth0", "proto": "static"},
 ]
 with open(route_p, "w") as f:
     json.dump(ROUTES2, f)
 nets2 = mn.network_info(ip_cmd=ip)
 check("t5b newer iproute2 shape accepted; lowest-metric default wins; proto key works",
       nets2["default"]["gateway"] == "10.0.0.1"
-      and nets2["statics"] == ["44.0.0.0/9 via 192.168.3.1 dev eth0 (Hamnet)"],
+      and nets2["statics"] == ["44.0.0.0/9 via 192.0.2.1 dev eth0 (Hamnet)"],
       json.dumps(nets2["default"]) + str(nets2["statics"]))
 with open(route_p, "w") as f:
     json.dump(ROUTES, f)
@@ -175,14 +175,14 @@ check("t8 default-route badge only on wlan0 name cell",
       html.count("(default route)") == 1 and "(default route)</span></td>" in html
       and '<td data-sort="wlan0">' in html, html)
 check("t9 address cells: prefix + scope/lease small text ('dynamic' fallback label)",
-      "192.168.2.195/24" in html and "(lease 8 d 00 h)" in html
+      "198.51.100.20/24" in html and "(lease 8 d 00 h)" in html
       and "(global lease 42 m 06 s)" in html and "(ULA lease 1 h 55 m)" in html
       and "(link)" in html and "(link dynamic)" in html
-      and "192.168.3.10/24<" in html, html)
+      and "192.0.2.10/24<" in html, html)
 check("t10 dummy0 rows empty -> em-dash cells", "<td>&mdash;</td><td>&mdash;</td>" in html, html)
 check("t10 footer: default route + grouped statics",
-      "default route via wlan0: gateway 192.168.2.1, source 192.168.2.195" in html
-      and "44.0.0.0/9, 44.128.0.0/10 via 192.168.3.1 dev eth0 (Hamnet)" in html, html)
+      "default route via wlan0: gateway 198.51.100.1, source 198.51.100.20" in html
+      and "44.0.0.0/9, 44.128.0.0/10 via 192.0.2.1 dev eth0 (Hamnet)" in html, html)
 check("t11 empty snapshot -> placeholder",
       mn.render_network_html({}) == '<div class="none">no network info (iproute2 unreadable?)</div>'
       and mn.render_network_html({"ifaces": []}) == '<div class="none">no network info (iproute2 unreadable?)</div>')
@@ -233,6 +233,6 @@ check("t12 section order: Network between watchdog and Storage",
       order == sorted(order) and len(set(order)) == 7, str(order))
 i_net, i_st = page.find("<h3>Network interfaces</h3>"), page.find("<h3>Storage</h3>")
 check("t12 live rows rendered inside the section",
-      "192.168.2.195/24" in page[i_net:i_st], page[i_net:i_net + 200])
+      "198.51.100.20/24" in page[i_net:i_st], page[i_net:i_net + 200])
 
 print(f"\n{len(PASS)} checks passed")

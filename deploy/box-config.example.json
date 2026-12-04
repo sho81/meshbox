@@ -11,6 +11,8 @@
   "bar_max": 8.0,
   "node_link_url": "https://map.meshcore.io/?public_key={key}",
   "node_names": { "AABBCCDD": "Example Node Name" },
+  "apt_source_names": { "198.51.100.30": "cache host (home LAN)",
+                        "203.0.113.30": "cache host via the uplink node" },
   "net_heal": { "iface": "wlan0", "after_min": 5, "cooldown_min": 10,
                 "max_attempts": 6, "keep_min": 1440,
                 "reboot_as_last_resort": false, "max_reboots_per_episode": 1 },

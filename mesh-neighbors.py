@@ -37,7 +37,7 @@ SNR and sightings. It is sourced from whichever port classified as MeshCore, so 
 port swap between the two Heltec units is absorbed automatically (the persisted mapping
 and stale handling live in ports.json, see /var/lib/meshcore).
 
-Outputs (written directly; files must exist with write permission for user db4sjp):
+Outputs (written directly; files must exist with write permission for the box user):
     /var/www/html/neighbors.html   HTML page embedded into index.html:
         merged neighbor table, PiUPS+ power section (electrical values + status),
         USB serial device table, network interfaces table (F26: state + all
@@ -113,6 +113,9 @@ HTML_OUT = os.path.join(WWW_DIR, "neighbors.html")
 #     "bar_min": -20.0, "bar_max": 8.0,   (F30: SNR bar scale, see snr_bar)
 #     "node_names": { "AABB0011": "Some Node", ... },   (F29: manual key ->
 #         display-name map, merged over mesh-node-names.json; config wins)
+#     "apt_source_names": { "198.51.100.30": "cache host", ... },  (F41: which
+#         machine stands behind each package-source address; empty = the page
+#         shows the bare address, since machine names are station identity)
 #     "net_heal": { "iface": "wlan0", "after_min": 5, "cooldown_min": 10,
 #                   "max_attempts": 6, "keep_min": 1440 } }  (F36: network
 #         self-heal tuning; "iface": "" switches it off, and no overlay key can
@@ -235,7 +238,7 @@ NET_HEAL_DEFAULTS = {
 }
 # F36: the repair ladder. "{iface}" in every argument is replaced by the tracked
 # interface name. Only these binaries are ever executed, always through `sudo -n`
-# (this box runs the engine as db4sjp with passwordless sudo), and the ladder itself
+# (this box runs the engine as its own user with passwordless sudo), and the ladder
 # is fixed in this file - box-config.json can turn the feature off or retune the
 # thresholds, but can never add commands or arguments.
 NET_HEAL_LADDER = (
@@ -245,7 +248,7 @@ NET_HEAL_LADDER = (
       ["ip", "link", "set", "{iface}", "up"]]),
     # step 2: the one that fixed 2026-11-29 - full driver reload. brcmfmac cannot go
     # on its own: the chip flavour module holds the reference (brcmfmac_cyw on the Pi
-    # 3B+ of DK0MAV, brcmfmac_wcc on the Pi 4B of raspi-sdr - both verified live), so
+    # 3B+ of DK0MAV, brcmfmac_wcc on the Pi 4B of the second box - both verified live), so
     # the whole chain leaves and comes back. Removing a flavour that is not loaded is
     # a plain no-op (rc 0), and `modprobe brcmfmac` pulls the right flavour back in.
     # eth0/Hamnet is untouched: the operator keeps SSH while this runs.
@@ -613,7 +616,7 @@ def uptime_seconds(uptime_file="/proc/uptime"):
 USB_PATH_SEG_RE = re.compile(r"^\d+-[\d.-]+$")
 
 # F34: ESP32-S2/S3/C3 with native USB (USB-Serial/JTAG) expose the chip MAC as
-# the USB serial string, e.g. "44:1B:F6:69:DC:CC". Bridge chips (CP210x,
+# the USB serial string, e.g. "44:1B:F6:00:00:01". Bridge chips (CP210x,
 # CH9102...) expose their own chip serial instead - shown, but never a MAC.
 USB_MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$|^[0-9A-Fa-f]{12}$")
 
@@ -3175,6 +3178,133 @@ def render_reboot_html(st, now_utc, cfg=None, boot_st=None):
     return rows + "</div>"
 
 
+# ---------------------------------------------------------------------------
+# F41: where this box gets its packages from. The box has no internet of its own;
+# while it stands at the site it reaches one apt-cacher-ng through the Hamnet
+# (plan DK0MAV-Apt-Cache-Hamnet-Plan-F41.md). The selector
+# (deploy/meshbox-apt-proxy-select.sh, run inside the maintenance window) writes
+# apt-proxy.json; the engine only reads it — it never probes a proxy itself, so a
+# minute of cron time is never spent on the radio link.
+APT_PROXY_STATE_FILE = os.path.join(STATE_DIR, "apt-proxy.json")
+# Which machine stands behind which address is box-specific identity, so it comes from
+# box-config.json ("apt_source_names": { "<address>": "<display name>" }) and not from
+# this file: the repo carries the mechanism, the addresses and machine names stay on the
+# box (and in the plan on the NAS). Absent = the page shows the bare address, which is
+# still the answer to "where do my packages come from?".
+APT_SOURCE_NAMES = (_BOX.get("apt_source_names")
+                    if isinstance(_BOX.get("apt_source_names"), dict) else {})
+# apt verifies InRelease against Check-Valid-Until (Debian default: 10 days for the
+# Release, but the archive stays usable far longer); at 40 days without a successful
+# update the signatures start expiring — that is the point where silence becomes a
+# broken window, so the page starts shouting there.
+APT_INDEX_WARN_DAYS = 40
+
+
+def load_apt_proxy_state(path=APT_PROXY_STATE_FILE):
+    """F41: {} when there is no record yet (missing/corrupt file). The section is kept
+    in that case: "the selector has never run" is exactly what the page has to say,
+    not a hole in the layout (the 2026-12-02 lesson — see the F39 plan)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def apt_index_age_days(index_date, now_utc):
+    """F41: days between an apt index stamp and now. The selector writes the compact
+    `20261206' (the YYYYMMDD form apt itself uses in Release filenames), but a
+    hand-edited state file with `2026-12-06' is read too. None for anything
+    unreadable: an unknown age must never look like a fresh one."""
+    s = str(index_date or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        parts = s.split("-")
+    elif len(s) >= 8 and s[:8].isdigit():
+        parts = [s[:4], s[4:6], s[6:8]]
+    else:
+        return None
+    try:
+        then = datetime(int(parts[0]), int(parts[1]), int(parts[2]), tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return (now_utc - then).days
+
+
+def render_apt_source_html(st, now_utc):
+    """F41: the package-source block. Three questions, in the order they are asked
+    when an update fails: which candidate is active, when did the window last run,
+    and how old is the index that resulted."""
+    if not st:
+        return ('<div class="none">no package-source record yet '
+                '(run meshbox-apt-proxy-select.sh in the window)</div>')
+    facts = []
+    host = str(st.get("host") or "")
+    port = st.get("port")
+    sel = str(st.get("selected") or (f"{host}:{port}" if host else ""))
+    name = APT_SOURCE_NAMES.get(host)
+    via = f" &rarr; {htmllib.escape(name)}" if name else ""
+    if st.get("reachable"):
+        state = f"ok{via}"
+    else:
+        state = ('<b style="color:#c33">no candidate reachable</b>'
+                 + (f" &mdash; {htmllib.escape(sel)} stays configured" if sel
+                    else " &mdash; apt would go direct"))
+    facts.append(("Package source", state))
+    facts.append(("Address", htmllib.escape(sel or "(none)")))
+    when = st.get("selected_utc")
+    epoch = st.get("selected_epoch")
+    if isinstance(epoch, int):
+        when = f"{when} ({humanize_secs(int(now_utc.timestamp()) - epoch)} ago)"
+    facts.append(("Selected", htmllib.escape(str(when or "never"))))
+    idx = st.get("index_date")
+    age = apt_index_age_days(idx, now_utc)
+    if age is None:
+        facts.append(("Index", htmllib.escape(str(idx or "-")) + " (age unknown)"))
+    elif age > APT_INDEX_WARN_DAYS:
+        facts.append(("Index", f'<b style="color:#c33">{age} d old</b> '
+                               f'(since {htmllib.escape(str(idx))}) &mdash; signatures '
+                               f'start expiring'))
+    else:
+        facts.append(("Index", f"{age} d old (since {htmllib.escape(str(idx))})"))
+    if st.get("cache_free_mb") is not None:
+        try:
+            free = f"{int(st['cache_free_mb']) / 1024:.1f} GB"
+        except (TypeError, ValueError):
+            free = str(st["cache_free_mb"])
+        facts.append(("Cache disk", htmllib.escape(free) + " free on "
+                                                + htmllib.escape(str(st.get("cache_host")
+                                                                    or "cache host"))))
+    probes = [p for p in (st.get("probes") or []) if isinstance(p, dict)]
+    if probes:
+        bits = []
+        for p in probes:
+            reach = p.get("reachable")
+            mark = "ok" if reach else ("timeout" if reach is False else "not probed")
+            bits.append(f"{htmllib.escape(str(p.get('host') or '?'))}:{p.get('port') or '?'} {mark}")
+        facts.append(("Candidates", " · ".join(bits)))
+    return ('<div style="font-size:11px;line-height:1.5"><table class="kv">\n'
+            + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>\n" for k, v in facts)
+            + "</table></div>")
+
+
+def apt_source_tag(st, now_utc):
+    """F41: short ok-line tag — only when something needs attention. A working
+    source is quiet, like the reboot policy."""
+    if not st:
+        return None
+    bits = []
+    if not st.get("reachable"):
+        bits.append("package source unreachable"
+                    + (f" (kept {st['selected']})" if st.get("selected") else ""))
+    age = apt_index_age_days(st.get("index_date"), now_utc)
+    if age is not None and age > APT_INDEX_WARN_DAYS:
+        bits.append(f"apt index {age} d old")
+    if not bits:
+        return None
+    return "apt " + " | ".join(bits)
+
+
 RB_ISO = "%Y-%m-%d %H:%M:%S UTC"      # F38: the "Started ..." format for the next reboot
 
 
@@ -3640,7 +3770,7 @@ def build_merged_table(rows, state, now_utc):
 def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp=None,
                ups=None, wd_devices=None, storages=None, temps=None, temps_ever=None,
                nets=None, net_heal=None, meshcom_ever=None, meshcom_fresh=None,
-               reboot_st=None, boot_st=None):
+               reboot_st=None, boot_st=None, apt_st=None):
     if nodes_ever is not None:
         table = build_merged_table(rows, nodes_ever, now_utc)
     else:
@@ -3675,6 +3805,12 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
     # boot live" (the 2026-12-02 storm was invisible without it).
     if boot_st is not None:
         sections.append("<h3>Boot guard</h3>\n" + render_boot_guard_html(boot_st))
+    # F41: directly under the policy blocks — "where do the packages come from that
+    # make a kernel pending?" is the same question one step earlier. Rendered whenever
+    # a record or a broken record exists, so "the selector never ran" is visible too
+    # (the 2026-12-02 lesson: a mechanism nobody can see is a mechanism nobody trusts).
+    if apt_st is not None:
+        sections.append("<h3>Package source</h3>\n" + render_apt_source_html(apt_st, now_utc))
     # F19: physical storage (sd*) with size/usage/mounts — between watchdog and clock.
     if storages is not None:
         sections.append("<h3>Storage</h3>\n" + render_storage_html(storages))
@@ -3810,6 +3946,9 @@ def main():
     reboot_st = reboot_policy(nets, ups, temps, now_utc, net_heal=net_heal,
                               rebooter=request_reboot, rescue=rescue_now,
                               boot_st=boot_st)
+    # F41: read-only view of what the window's selector last picked (apt-proxy.json).
+    # The engine never probes a proxy: that would put radio time into every cron minute.
+    apt_st = load_apt_proxy_state()
 
     cores = [p for p in infos if p["role"] == "meshcore"]
     if len(cores) > 1:
@@ -3834,7 +3973,7 @@ def main():
                ups=ups, wd_devices=wd_devices, storages=storages,
                temps=temps, temps_ever=temps_ever, nets=nets, net_heal=net_heal,
                meshcom_ever=meshcom_ever, meshcom_fresh=meshcom_fresh,
-               reboot_st=reboot_st, boot_st=boot_st)
+               reboot_st=reboot_st, boot_st=boot_st, apt_st=apt_st)
     def _role_tag(p):
         return p["role"] + ("(stale)" if p.get("stale") else "")
     roles = ", ".join(f"{os.path.basename(p['port'])}={_role_tag(p)}" for p in infos)
@@ -3863,13 +4002,17 @@ def main():
     # F37: shows the pending kernel / the window / the last boot - quiet when the box
     # is up to date and nothing happened recently.
     reboot_tag_txt = reboot_tag(reboot_st, now_utc, rescue=rescue_now)
+    # F41: quiet while the package source works; loud when the window found nobody or
+    # when the index has been aging for longer than the signatures will tolerate.
+    apt_tag_txt = apt_source_tag(apt_st, now_utc)
     log(f"ok: {roles}; {len(entries)} raw entries -> {len(rows)} unique node(s); "
         f"{len(nodes_ever)} node(s) in all-nodes-ever state; wrote {HTML_OUT}; "
         + (f"{len(meshcom_ever)} meshcom station(s) ever; "
            if meshcom_ever is not None else "")
         + f"{piups_tag}; {wd_tag}; {temps_tag}; {net_tag}"
         + (f"; {heal_tag}" if heal_tag else "")
-        + (f"; {reboot_tag_txt}" if reboot_tag_txt else ""))
+        + (f"; {reboot_tag_txt}" if reboot_tag_txt else "")
+        + (f"; {apt_tag_txt}" if apt_tag_txt else ""))
     # F37: now - and only now - the requested reboot actually goes out, after the
     # page, the state files and this log line are on disk. Everything after this
     # line races with the shutdown, so nothing else may follow.

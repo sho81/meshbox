@@ -1,0 +1,63 @@
+#!/usr/sbin/nft -f
+# F41 — source ACL for the DK0MAV package cache (apt-cacher-ng on the cache host,
+# tcp/3142). Applied on the CACHE HOST, not on the airOS node: airOS 6.3.24 has no
+# per-port-forward source field, no MSS clamping and no rate shaping for forwarded
+# traffic (plan F41 § 10.4), so the filter that keeps this cache off the open
+# internet has to sit where the service listens.
+#
+# Own table on purpose: `table ip nat` on these Pis is owned by iptables-nft
+# (a Docker host makes `nft list ruleset` print "table ip nat is managed by
+# iptables-nft, do not touch!"). This file never touches nat, forward or
+# prerouting — it only filters packets whose destination is this host.
+#
+# Dry-run before applying:  nft -c -f deploy/nft-meshbox-aptcache.nft
+# Apply:                    nft -f  deploy/nft-meshbox-aptcache.nft
+# Persist:                  put this file in /etc/nftables.conf and enable
+#                           nftables.service (the package ships the unit).
+# Read the counters after a window run:  nft list table inet meshbox_aptcache
+# (packets == 0 on `from_hamnet' means Hamnet traffic never arrived — the airOS
+#  rule or the route is the problem, not apt).
+
+table inet meshbox_aptcache {
+
+    set hamnet {
+        type ipv4_addr
+        flags interval
+        elements = { 44.0.0.0/9, 44.128.0.0/10 }
+    }
+    # NOT 44.0.0.0/8: that is the whole AMPRnet. RIPE announces 44/9, 44.128.0.0/10
+    # and our own 44/24 via AS7377, while 44.255.0.0/16 belongs to AS16509
+    # (Amazon), and from this house every 44 destination without a specific route
+    # leaves through the default route. apt-cacher-ng has no authentication at all,
+    # so an ACL on 44/8 would be an invitation to strangers (plan F41 § 9).
+
+    set homes {
+        type ipv4_addr
+        flags interval
+        elements = { 198.51.101.0/24, 198.51.100.0/24, 192.0.2.0/24 }
+    }
+
+    chain guard {
+        type filter hook input priority 10; policy accept;
+        # loop always allowed (acngtool, localhost probes, the daily cron job)
+        iif lo accept
+        # packets belonging to a session that already passed the rules below
+        ct state established,related accept
+        # the cache port, new connections only: Hamnet prefixes + the three home
+        # segments, anything else dropped with a counter so the miss is visible
+        tcp dport 3142 ip saddr @hamnet counter limit rate 6/minute burst 12 packets accept
+        tcp dport 3142 ip saddr @homes accept
+        tcp dport 3142 counter drop
+        # the rate limit exists because airOS limits no rate anywhere: a stranger
+        # holding a 44 address must not be able to saturate the radio link
+    }
+
+    chain clamp {
+        type filter hook output priority 10; policy accept;
+        meta nfproto ipv4 tcp flags syn,ack ip saddr @hamnet tcp option maxseg size set 1360
+        # 1500-byte segments are useless across the Hamnet radio path: the download
+        # stalls silently after a few MB. The cache host is the TCP server, so its
+        # MSS travels in the SYN/ACK — that is the packet to clamp, and only for
+        # Hamnet peers, never for the home LAN or this host's own SSH sessions.
+    }
+}

@@ -86,7 +86,7 @@ OLD_K, NEW_K = "6.18.50+rpt-rpi-v8", "6.18.60+rpt-rpi-v8"
 CFG = dict(mn.REBOOT_DEFAULTS)
 CFG.update({"enable": True, "dry_run": False, "window_dow": 6, "window_hm": (3, 15),
             "window_tolerance_min": 90, "max_per_week": 1, "min_interval_h": 20,
-            "mark_keep_min": 1440, "reserved_v4": "192.168.2.195"})
+            "mark_keep_min": 1440, "reserved_v4": "198.51.100.20"})
 
 QUIET = {"window": "Sun 03:15 UTC", "pending_kernel": None, "blockers": [],
          "running_kernel": OLD_K, "installed_kernel": OLD_K, "reboots": []}

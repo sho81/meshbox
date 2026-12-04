@@ -13,4 +13,4 @@
 # a minute of dashboard time, a shutdown costs the node.
 #
 # Sanctioned reboot path (the only one):  sudo systemctl reboot
-db4sjp  ALL=(ALL) NOPASSWD: ALL, !/usr/sbin/poweroff, !/usr/bin/poweroff, !/sbin/poweroff, !/usr/sbin/halt, !/usr/bin/halt, !/sbin/halt, !/usr/sbin/shutdown, !/usr/bin/shutdown, !/sbin/shutdown
+<box-user>  ALL=(ALL) NOPASSWD: ALL, !/usr/sbin/poweroff, !/usr/bin/poweroff, !/sbin/poweroff, !/usr/sbin/halt, !/usr/bin/halt, !/sbin/halt, !/usr/sbin/shutdown, !/usr/bin/shutdown, !/sbin/shutdown

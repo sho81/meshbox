@@ -230,7 +230,7 @@ check("t7 the third short boot writes the rescue lock with its evidence",
 UPSG = {"stale_s": 5, "volts": {"U_Bat": 4191, "I_Rasp": 715}}
 TEMPG = [{"source": "SoC", "c": 45.0}]
 RCFG = dict(mn.REBOOT_DEFAULTS)
-RCFG.update({"dry_run": False, "reserved_v4": "192.168.2.195"})
+RCFG.update({"dry_run": False, "reserved_v4": "198.51.100.20"})
 exec_path = os.path.join(td, "exec-state.json")
 rc_locked = mn.reboot_execute("pending kernel 6.18.60", kind="policy", cfg=RCFG,
                               path=exec_path, marker_path=os.path.join(td, "marker.json"),
@@ -424,9 +424,9 @@ nheal_cfg = dict(mn.NET_HEAL_DEFAULTS)
 nheal_cfg.update({"iface": "wlan0", "after_min": 1, "cooldown_min": 1,
                   "max_attempts": 6, "keep_min": 60, "reboot_as_last_resort": True,
                   "max_reboots_per_episode": 1})
-nets = {"ifaces": [{"iface": "wlan0", "state": "UP", "mac": "b8:27:eb:bf:34:8d",
+nets = {"ifaces": [{"iface": "wlan0", "state": "UP", "mac": "02:00:00:00:00:02",
                     "v4": [], "v6": [], "default": True}],
-        "default": {"gateway": "192.168.2.1", "dev": "wlan0"}, "statics": []}
+        "default": {"gateway": "198.51.100.1", "dev": "wlan0"}, "statics": []}
 seen = []
 
 

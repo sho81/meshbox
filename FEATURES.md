@@ -1,6 +1,6 @@
-# Feature history (F1–F37)
+# Feature history (F1–F41)
 
-F-numbers are stable internal change IDs. They appear in engine comments
+F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
 (`test-f18.py`, `test-f19.py`, `test-f21.py` — each suite regression-covers
 its feature plus the earlier ones). The pre-F18 base is covered by
@@ -251,10 +251,10 @@ after the USB watchdog and before Storage).
 - The interface holding the default route (lowest metric) is tagged in
   its name cell; the footer shows the default gateway + source address
   and the grouped static routes — the Hamnet referrals get a
-  `(Hamnet)` tag: `44.0.0.0/9, 44.128.0.0/10 via 192.168.3.1 dev eth0`.
+  `(Hamnet)` tag: `44.0.0.0/9, 44.128.0.0/10 via 192.0.2.1 dev eth0`.
 - No state file by design: interface *history* is the USB watchdog's
   (F12) job; this section answers the question for right now.
-- The cron ok-line grew a `net eth0=UP/192.168.3.10 wlan0=UP/…` tag.
+- The cron ok-line grew a `net eth0=UP/192.0.2.10 wlan0=UP/…` tag.
 
 Regression suite: `test-f26.py` (18 checks, both iproute2 dialects).
 
@@ -446,11 +446,11 @@ Privilege is deliberately narrow: repair argvs are executed as `sudo -n
 (sudo runs with `secure_path`), and `sleep` happens in-process. The ladder is
 fixed in the engine — `box-config.json` may only retune the thresholds and can
 switch the feature off with `"iface": ""` — which is what the wired second box does
-(raspi-sdr runs on eth0 and keeps its `wlan0` administratively down; the ladder is
+(the second box runs on eth0 and keeps its `wlan0` administratively down; the ladder is
 WLAN-specific, so the feature is off there instead of bouncing the only uplink cable).
 
 Step 2 removes both brcmfmac chip flavours before the core: `brcmfmac_cyw` (Pi 3B+ of
-DK0MAV) and `brcmfmac_wcc` (Pi 4B of raspi-sdr), then `brcmfmac` and `brcmutil`. Each
+DK0MAV) and `brcmfmac_wcc` (Pi 4B of the second box), then `brcmfmac` and `brcmutil`. Each
 flavour holds the reference, so `modprobe -r brcmfmac` alone fails with "Module brcmfmac is
 in use"; and because modprobe also drops now-unused dependencies, a flavour removal always
 takes the whole chain with it — that is the WLAN interface disappearing for a moment. Reloading
@@ -486,7 +486,7 @@ The one rule on a box nobody can reach after a power-off — Pi 3B+ has no
 Wake-on-LAN, and the PiUSV+ (firmware `v0.1.6 klu`, registers `0x00`/`0x01`/
 `0x02`/`0x10` only, read over I²C on 2026-12-02) has no wake register — is
 **never a shutdown, only a reboot**. Enforced in three independent places,
-because the root power on this box belongs to an *account* (`db4sjp`, used by
+because the root power on this box belongs to an *account* (the box's own user, used by
 people and by KI agents alike), not to a person:
 
 1. `sudoers` (`/etc/sudoers.d/90-meshbox-no-shutdown`, mirrored as
@@ -574,7 +574,7 @@ of them caused this loop, all are guarded by tests now:
   marker still fresh, and does it name the boot we saw last?" (t40).
 - **A reboot needs an address the box is guaranteed to come back under.** The
   drill answered the DHCP question empirically: after the reboots the router gave
-  the box a different address (`192.168.2.195` → `192.168.2.24`) and both access
+  the box a different address (`198.51.100.20` → `198.51.100.24`) and both access
   paths were lost at once. So `box-config.json` must name the address that is
   reserved for the box's MAC at the DHCP server (`reboot.reserved_v4`). It is a
   hard prerequisite in two places: the policy gate blocks with *no reserved
@@ -582,7 +582,7 @@ of them caused this loop, all are guarded by tests now:
   `reboot_execute()` refuses every request that reaches it — policy or F36
   ladder rung 4 — when the key is empty (t39). Default is empty, so a fresh box
   cannot reboot until somebody has made the reservation. On DK0MAV that means
-  reserving `B8:27:EB:BF:34:8D` → `192.168.2.195` at `192.168.2.1` first.
+  reserving `02:00:00:00:00:02` → `198.51.100.20` at `198.51.100.1` first.
 
 Belt-and-braces hardening around it (no software can boot a box that is
 powered off, so a lockup must reset the SoC instead of standing forever):
@@ -735,3 +735,83 @@ nothing (t15), fsync/atomicity of both files (t16), F36 ladder honours the lock
 (t17), the snapshot service against a fake journalctl incl. stick-away boot and
 pruning (t18), deploy artifacts carry the plan: `Storage=persistent` undoing
 the RPi OS default, mount data=ordered, unit ordering (t19).
+
+## F41 · Package source over Hamnet (apt-cacher-ng) — artifacts 2026-12-04, not deployed yet
+
+The box sits at its site without internet, and its apt index was 28 days old when this
+feature was planned — the F37 policy can only reboot for a kernel it is able to download.
+Plan: `DK0MAV-Apt-Cache-Hamnet-Plan-F41.md`. Two constraints shaped the design: **no
+encryption on the Hamnet path** (AFuV § 16 — apt stays plain `http`, integrity comes from
+the signed `InRelease`, not from TLS), and **Hamnet must not become an internet provider**
+— so the box gets one package destination, not a way out.
+
+**One lane, one cache host** (decided 2026-12-04). A Pi on the home LAN runs
+apt-cacher-ng; from the Hamnet it is reached through a port-forward on our gateway node
+(the airOS TLS certificate `CN=UBNT-<radio mac>` proves which radio answers at which 44
+address). A second lane on another host (`:3143`) was drafted and **rejected**: both lanes
+hang on the same airOS node, so a second cache host would not have guarded against the
+failure we actually expect (radio/backhaul) while doubling service, config and rules.
+The address of the node the box itself uplinks to can never be a proxy target: its LAN side
+is `192.0.2.0/24`, the box's own mesh-client net, so the traffic would arrive back at the
+box (plan § 10.2). Addresses in this section are RFC 5737 placeholders — the real ones are in
+the plan.
+
+**Why a selector script exists** (the engine deliberately does not do this): apt has no
+fallback list, `Acquire::http::Proxy` is a single value, and the right value depends on where
+the box physically stands — in this house the LAN address is ~40x faster and costs no radio
+time, at the site the local `198.51.101.0/24` is the *site's* LAN and only a 44 address reaches
+anything. `deploy/meshbox-apt-proxy-select.sh` probes `/etc/meshbox/apt-proxy.conf`
+top-down (`/dev/tcp` under `timeout`, python3 fallback — the box has no `nc`), writes
+`/etc/apt/apt.conf.d/99-meshbox-hamcache` atomically and records the decision plus every
+probe result in `apt-proxy.json`. Nothing is scheduled: the script runs inside the
+maintenance window, and that window stays the only place packages are touched. When no
+candidate answers it exits 1, **leaves the existing drop-in alone** (a stale address fails
+fast and visibly, an emptied one would download past the cache without anyone noticing) and
+says so in the state file.
+
+**Artifacts** (`deploy/`, all five pinned by the suite): `apt-cacher-ng-meshbox.conf`
+(install as `/etc/apt-cacher-ng/local.conf` *and* rename the stock `acng.conf` away — its
+twelve `Remap-` lines merge, they do not override, so a drop-in cannot close them),
+`apt-proxy.conf.example` (the two candidates), `meshbox-apt-proxy-select.sh`,
+`apt.conf.d-99-meshbox-hamcache` (safe default: no proxy address, archives on the USB stick
+because `/` has ~1.4 GB free and the F37 gate wants 150 MB of it), `nft-meshbox-aptcache.nft`
+(source ACL on `44.0.0.0/9 ∪ 44.128.0.0/10` plus the home segments — **not** `44/8`, that is
+the whole AMPRnet and includes Amazon's 44.255/16 — plus MSS clamp 1360 and a connection rate
+limit, the two things airOS 6.3.24 cannot do). Disk control on the cache is `ExThreshold: 14`
++ `KeepExtraVersions: 0` + `MaxDlSpeed: 400`: apt-cacher-ng has **no** maximum-cache-size
+directive, and inventing one in a config file would be worse than saying so.
+
+**Engine view (read-only).** `load_apt_proxy_state()` + `render_apt_source_html()` add a
+`Package source` block between the reboot policy and Storage: the active address, the
+machine behind it (from `apt_source_names` in `box-config.json` — the engine ships the map
+empty, because which machine hides behind an address is station identity), how old the
+selection is, the age of the fetched index (red past
+`APT_INDEX_WARN_DAYS = 40`, where the signatures start expiring), the cache host's free space
+when the window recorded it, and each candidate with its probe result. The ok-line stays
+quiet while the source works and says `apt package source unreachable (kept
+203.0.113.30:3142)` when it does not. A missing record renders the hint instead of a hole: a
+mechanism nobody can see is a mechanism nobody trusts.
+
+**Tests**: `tests/test-f41.py` — 68 checks: candidate list exactly as decided, forbidden
+targets absent (t1–t2); cache config closed by default (`ForceManaged: 1`, no CONNECT tunnel,
+no upstream proxy) and limited to the three repositories the box's sources name (t3–t4);
+age/version/rate bounds, no invented size directive, `ReportPage` kept so the daily expiration
+keeps running (t5); nft in its own table with the Hamnet prefixes, no `44/8`, clamp and rate
+limit present (t6–t7); selector tooling matches the box (t8); an all-dead run leaves apt
+untouched and still records the evidence (t9); a live run selects, stops probing and writes a
+dated drop-in (t10); index date read from the `Date:` header of the fetched `InRelease` (t11);
+merge modes keep the earlier selection (t12); `--print` writes nothing (t13); the shipped
+template carries no proxy address (t14); loader tolerates missing/corrupt/wrong-shape files
+(t15); the page explains "the selector never ran" (t16); ok and dead records with their two
+shout-levels (t17–t18); index-age arithmetic incl. junk and impossible months (t19); page
+integration and the `None` switch (t20); ok-line silence vs. reporting (t21); and the guard
+checks that nothing in the chain makes the box a router or installs an unattended job
+(t22–t23); and a repo-wide privacy sweep (t24): this repository is public, so it may not
+contain a site address (`192.168/16`, or a `44.x` host more specific than the public
+aggregate prefixes), a real MAC or a machine name — every example uses the RFC 5737
+documentation ranges and locally administered `02:…` MACs, and the real values live in
+`box-config.json` on the box and in the plan on our NAS.
+
+Deliberately **not** in this feature: no route, no interface and no NetworkManager change on
+the box (it stays an endpoint), no `unattended-upgrades`, no `APT::Periodic`, no https anywhere
+in the apt chain, and no release upgrade over Hamnet (1.5–2 GB — that stays a LAN job).

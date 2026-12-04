@@ -48,20 +48,20 @@ def check(name, cond, info=""):
 
 # --- t1 regex shapes ---------------------------------------------------------
 check("t1 mac regex accepts colon + bare-hex, rejects bridge serials",
-      mn.USB_MAC_RE.match("44:1B:F6:69:DC:CC")
-      and mn.USB_MAC_RE.match("441bf669dccc")
+      mn.USB_MAC_RE.match("44:1B:F6:00:00:01")
+      and mn.USB_MAC_RE.match("441bf6000001")
       and not mn.USB_MAC_RE.match("5971262003")
       and not mn.USB_MAC_RE.match("0001")
-      and not mn.USB_MAC_RE.match("44:1B:F6:69:DC"))
+      and not mn.USB_MAC_RE.match("44:1B:F6:00:00"))
 
 # --- t2 native device -> MAC cell --------------------------------------------
-cell = mn.serial_cell_html({"serial": "44:1B:F6:69:DC:CC"})
+cell = mn.serial_cell_html({"serial": "44:1B:F6:00:00:01"})
 check("t2 native MAC cell + MAC tooltip",
-      ">44:1B:F6:69:DC:CC<" in cell and "MAC address (chip MAC" in cell)
+      ">44:1B:F6:00:00:01<" in cell and "MAC address (chip MAC" in cell)
 
 # --- t3 bare 12-hex normalized -----------------------------------------------
 check("t3 bare hex MAC normalized to colon form",
-      ">44:1B:F6:69:DC:CC<" in mn.serial_cell_html({"serial": "441bf669dccc"}))
+      ">44:1B:F6:00:00:01<" in mn.serial_cell_html({"serial": "441bf6000001"}))
 
 # --- t4 bridge chip serial ----------------------------------------------------
 cell = mn.serial_cell_html({"serial": "5971262003"})
@@ -77,7 +77,7 @@ check("t5b explicit dash serial behaves the same",
 # --- t6/t7 full table ----------------------------------------------------------
 table = mn.render_usb_html([
     {"port": "/dev/ttyACM0", "role": "meshcore", "product": "USB JTAG/serial debug unit",
-     "usb_path": "1-1.1", "serial": "44:1B:F6:69:DC:CC", "details": "Peine FTZ · v1.18.0"},
+     "usb_path": "1-1.1", "serial": "44:1B:F6:00:00:01", "details": "Peine FTZ · v1.18.0"},
     {"port": "/dev/ttyACM1", "role": "meshcom", "product": "USB Single Serial",
      "usb_path": "1-1.2", "details": "MeshCom 4.40a"},
 ])

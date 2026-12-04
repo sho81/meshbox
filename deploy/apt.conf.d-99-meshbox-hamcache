@@ -1,0 +1,5 @@
+Acquire::http::Proxy "";
+Acquire::http::Timeout "20";
+Acquire::Retries "2";
+Acquire::Languages "none";
+Dir::Cache::archives "/var/log/piupsmonitor-logs/apt-archives";
