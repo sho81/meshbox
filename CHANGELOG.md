@@ -6,6 +6,16 @@ engine comments and test file names.
 
 ## 2026-12-05
 
+- F45 is new: **software version + git footer** — the engine now carries a SemVer
+  number (`1.45.0`; minor = F-number of the newest feature, patch = fix-only
+  deployments, major = breaking config/state-format changes) and every page ends
+  with `meshbox v1.45.0 · git <commit> · github.com/sho81/meshbox`. The commit
+  hash is not baked into the source: the deploy writes `git rev-parse HEAD` to
+  box-local `/var/lib/meshcore/git-rev.txt` (relocated by box-config key
+  `git_rev_file`), read fresh each run; anything but a 7–40 char hex renders
+  `unknown`. Suite `tests/test-f45.py` (17 checks, own CI step); `test-f21` and
+  `test-f32` build pages from `HTML_TEMPLATE` directly and gained the new
+  `version_footer` argument.
 - F44 is new: **a bootable mirror of the box onto the second USB stick**
   (`deploy/meshbox-mirror.sh`, `.service`, `.timer`, suite `tests/test-f44.py`
   with 62 checks, own CI step). The old backup of this box was „SD Card Copier",

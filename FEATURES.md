@@ -971,3 +971,27 @@ shims) rather than a model of it. CI runs it as its own step. The first real run
 on the box and the numbers it produced are in the ops book, § 4.10 and the
 change history there.
 
+## F45 · Software version + git hash in the page footer — introduced 2026-12-05
+
+**SemVer policy** (`MESHBOX_VERSION` in the engine, set with F45): **MINOR** goes
+up with every deployed feature and **is** that feature's F-number (F45 → 1.45.0);
+**PATCH** for fix-only deployments; **MAJOR** reserved for breaking changes of
+the box-config or state-file contracts. The number lives in one place in the
+code; FEATURES.md, CHANGELOG.md and the footer agree with it (suite checks the
+semver shape and that the number actually renders).
+
+**Footer**: the generated page now ends (as the last visible element, right
+after the section footer, above the scripts) with
+`meshbox v1.45.0 · git <hash> · github.com/sho81/meshbox`. The hash is **not**
+compiled into the engine — the deploy writes `git rev-parse HEAD` into
+`/var/lib/meshcore/git-rev.txt` (box-local, relocatable via box-config
+`git_rev_file`), read fresh every run. A hand-swapped engine can therefore
+never keep advertising an old commit; and anything that is not a 7–40 character
+hex string renders as `unknown` — a footer that could lie shows no hash. This
+also keeps the deployed engine byte-identical to the repo.
+
+**Tests**: `tests/test-f45.py` — 17 checks (semver shape, footer position as the
+page's last footer, content/href, hex acceptance + 7-char shortening, junk and
+injection rejection, missing file, box-config relocation via a staged engine
+copy). Old suites that format `HTML_TEMPLATE` themselves (`test-f21`, `test-f32`)
+gained the `version_footer` argument.

@@ -54,7 +54,7 @@ page = eng.HTML_TEMPLATE.format(
     started_meta="", head_rows="", node=eng.NODE_NAME, freq=eng.MESHCORE_FREQ,
     meshcom_name=eng.htmllib.escape(eng.MESHCOM_NAME), meshcom_freq=eng.MESHCOM_FREQ,
     table="<TABLEMARK/>", keymap_bar="<KEYMAPBAR/>", meshcom_table="<MESHCOMTABLE/>",
-    extra_sections="", src_port="ttyUSB0")
+    extra_sections="", src_port="ttyUSB0", version_footer=eng.version_footer_html())
 want_rows = (
     '<h2>DK0MAV mc&sup2;-Peine-Node</h2>\n'
     '<table class="kv" id="tbl-head"><tbody>\n'

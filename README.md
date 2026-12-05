@@ -100,6 +100,16 @@ The emergency clock endpoint is bound to `127.0.0.1:8090` and only reachable thr
 the nginx proxy; it validates the value (epoch seconds, sane range) but is **not
 authenticated** — keep it on a trusted LAN/hamnet segment or add auth yourself.
 
+## Versioning
+
+Since F45 the engine carries a Semantic Versioning number (`MESHBOX_VERSION`):
+**minor** increases with every deployed feature and equals that feature's F-number
+(F45 → 1.45.0), **patch** with fix-only deployments, **major** is reserved for
+breaking changes to the box-config or state-file contracts. Every generated page
+ends with `meshbox vX.Y.Z · git <commit> · github.com/sho81/meshbox`; the commit
+hash is written by the deploy into box-local `/var/lib/meshcore/git-rev.txt` and
+read fresh each run — a footer that could lie renders `unknown` instead.
+
 ## Tests
 
 The suites in `tests/` run anywhere (pure stdlib, synthetic `/sys` and log fixtures,
@@ -135,6 +145,7 @@ python3 tests/test-f41.py mesh-neighbors.py
 python3 tests/test-f42.py mesh-neighbors.py
 python3 tests/test-f43.py mesh-neighbors.py
 python3 tests/test-f44.py            # the mirror script needs no engine argument
+python3 tests/test-f45.py mesh-neighbors.py
 ```
 
 All suites run on every push via GitHub Actions (`.github/workflows/test.yml`).

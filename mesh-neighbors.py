@@ -116,6 +116,9 @@ HTML_OUT = os.path.join(WWW_DIR, "neighbors.html")
 #     "apt_source_names": { "198.51.100.30": "cache host", ... },  (F41: which
 #         machine stands behind each package-source address; empty = the page
 #         shows the bare address, since machine names are station identity)
+#     "git_rev_file": "/var/lib/meshcore/git-rev.txt",  (F45: where the deploy
+#         wrote the full git hash shown in the page footer; the default is that
+#         exact path, the key exists for test/override cases)
 #     "net_heal": { "iface": "wlan0", "after_min": 5, "cooldown_min": 10,
 #                   "max_attempts": 6, "keep_min": 1440 } }  (F36: network
 #         self-heal tuning; "iface": "" switches it off, and no overlay key can
@@ -194,6 +197,22 @@ KEYMAP_STATUS_FILE = os.path.join(STATE_DIR, "keymap-status.json")
 AUTO_NAMES_FILE = os.path.join(STATE_DIR, "mesh-names-auto.json")
 PORTS_FILE = os.path.join(STATE_DIR, "ports.json")
 USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
+# --------------------------------------------------------------------------- F45
+# F45: the meshbox software carries a Semantic Versioning number (SemVer 2.0.0).
+#      Policy: MINOR increases with every deployed feature - the number IS the
+#      F-number of that feature (F45 -> 1.45.0); PATCH increases for fix-only
+#      deployments; MAJOR is reserved for breaking changes of the config or
+#      state-file formats. Bump it here with each feature; the page footer,
+#      FEATURES.md and CHANGELOG.md must agree with it.
+MESHBOX_VERSION = "1.45.0"
+MESHBOX_REPO_URL = "https://github.com/sho81/meshbox"
+# Full git hash of what is deployed: the box has no repo checkout, so the
+# deploy step writes `git rev-parse HEAD` into this box-local file. Missing or
+# malformed content renders as "unknown" — a footer that lies is worse than
+# no footer. box-config key "git_rev_file" may relocate it.
+GIT_REV_FILE = (_BOX["git_rev_file"]
+                if isinstance(_BOX.get("git_rev_file"), str)
+                else os.path.join(STATE_DIR, "git-rev.txt"))
 TEMPS_STATE_FILE = os.path.join(STATE_DIR, "temps-ever.json")
 # F36: outage/outcome history of the network self-heal (episode counters + the last
 # attempts with their exit codes). Reset = delete the file.
@@ -3608,6 +3627,32 @@ def render_head_rows(started, nxt):
     return "\n".join(rows)
 
 
+# F45: page footer with version, deployed git hash and repo link. The hash is
+# read fresh every run from GIT_REV_FILE (written by the deploy, box-local):
+# after a manual engine swap on the box the footer cannot silently keep an old
+# hash, and the engine file itself stays byte-identical to the repo (the hash
+# is never baked into the source). Only hex hashes 7..40 chars are accepted;
+# anything else renders "unknown" instead of passing junk into the page.
+def read_git_rev():
+    try:
+        with open(GIT_REV_FILE, "r", encoding="utf-8") as f:
+            rev = f.read().strip()
+    except OSError:
+        return None
+    if re.fullmatch(r"[0-9a-f]{7,40}", rev):
+        return rev[:7]
+    return None
+
+
+def version_footer_html():
+    rev = read_git_rev() or "unknown"
+    repo_name = htmllib.escape(MESHBOX_REPO_URL.split("//", 1)[1])
+    return ('<footer class="ver">meshbox v{v} &middot; git <code>{g}</code> '
+            '&middot; <a href="{u}">{r}</a></footer>').format(
+        v=htmllib.escape(MESHBOX_VERSION), g=htmllib.escape(rev),
+        u=htmllib.escape(MESHBOX_REPO_URL), r=repo_name)
+
+
 HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -3660,6 +3705,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .rb-hold {{ color:#fc0; }}
     .rb-soon {{ color:#ff7; }}
     .rb-stop {{ color:#f66; }}
+    /* F45: version/git footer — the line right at the page bottom, a touch
+       closer to the section footer above it than that one is to its table. */
+    footer.ver {{ margin-top:6px; }}
 </style>
 </head>
 <body>
@@ -3676,6 +3724,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 {extra_sections}
 <footer>every node ever heard, merged with this run&apos;s live SNR &middot; source: repeater CLI
 <code>neighbors</code> over {src_port} &middot; updated every minute by cron</footer>
+{version_footer}
 <script>
 (function () {{
     var t0 = new Date(document.querySelector('meta[name=updated]').content);
@@ -4086,7 +4135,8 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
         meshcom_name=htmllib.escape(MESHCOM_NAME), meshcom_freq=MESHCOM_FREQ,
         table=table, keymap_bar=keymap_bar_html(),
         meshcom_table=meshcom_html,
-        extra_sections=extra, src_port=src_port)
+        extra_sections=extra, src_port=src_port,
+        version_footer=version_footer_html())
     page = page.replace("/*__SORTJS__*/", SORT_JS)
     page = page.replace("/*__KEYMAPJS__*/", KEYMAP_JS)
     # F22: atomic publish — write a sibling .tmp then os.replace() so a browser

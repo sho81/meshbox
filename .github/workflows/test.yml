@@ -72,3 +72,5 @@ jobs:
         run: python3 tests/test-f43.py mesh-neighbors.py
       - name: test-f44
         run: python3 tests/test-f44.py
+      - name: test-f45
+        run: python3 tests/test-f45.py mesh-neighbors.py

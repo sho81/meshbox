@@ -111,7 +111,7 @@ page = mn.HTML_TEMPLATE.format(
     iso="x", title="t", station="s", started_meta="", head_rows="",
     node="n", freq="f", meshcom_name="m", meshcom_freq="mf",
     table="<table/>", keymap_bar="", meshcom_table="<h3>MeshCom Neighbors</h3>TBL",
-    extra_sections="", src_port="p")
+    extra_sections="", src_port="p", version_footer=mn.version_footer_html())
 check("t7a slot rendered", "<h3>MeshCom Neighbors</h3>TBL" in page)
 check("t7b SORT_JS inits tbl-meshcom col 1",
       "tbl-meshcom" in mn.SORT_JS and "? 1 : 0" in mn.SORT_JS)
