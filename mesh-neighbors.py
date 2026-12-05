@@ -204,7 +204,7 @@ USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 #      deployments; MAJOR is reserved for breaking changes of the config or
 #      state-file formats. Bump it here with each feature; the page footer,
 #      FEATURES.md and CHANGELOG.md must agree with it.
-MESHBOX_VERSION = "1.45.0"
+MESHBOX_VERSION = "1.46.0"
 MESHBOX_REPO_URL = "https://github.com/sho81/meshbox"
 # Full git hash of what is deployed: the box has no repo checkout, so the
 # deploy step writes `git rev-parse HEAD` into this box-local file. Missing or
@@ -515,13 +515,18 @@ def update_nodes_ever(rows, now_utc):
         e = state.get(key)
         if e is None:
             state[key] = {"first": seen_iso, "last": seen_iso, "sightings": 1,
-                          "best_db": db, "worst_db": db}
+                          "best_db": db, "worst_db": db, "snr_db": db}
         else:
             # fixed-width UTC strings compare chronologically as plain text
             e["last"] = max(e.get("last", ""), seen_iso)
             e["sightings"] = int(e.get("sightings", 0)) + 1
             e["best_db"] = round(max(float(e.get("best_db", db)), db), 2)
             e["worst_db"] = round(min(float(e.get("worst_db", db)), db), 2)
+            # F46: SNR of the most recent sighting — the "Last SNR" column can
+            # fill every row, not only rows heard in this very run. Guard against
+            # a late-served older row overwriting a newer stored value.
+            if seen_iso >= e.get("last", ""):
+                e["snr_db"] = db
     try:
         with open(NODES_EVER_FILE, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2, sort_keys=True)
@@ -564,8 +569,16 @@ def update_meshcom_ever(mh_rows, now_utc):
         e = state.get(key)
         if e is None:
             state[key] = {"first": seen_iso, "last": seen_iso, "sightings": 1,
-                          "best_db": db, "worst_db": db, "gw": r.get("gw", "N")}
-        elif e.get("last") == seen_iso:
+                          "best_db": db, "worst_db": db, "gw": r.get("gw", "N"),
+                          "snr_db": db}
+            continue
+        # F46: "last SNR" = value of the newest hearing only. seen_new must be
+        # decided BEFORE e["last"] moves on; the same heard event is re-served
+        # every run (skip below) and its snr_db is exactly that event's value.
+        seen_new = seen_iso >= e.get("last", "")
+        if seen_new:
+            e["snr_db"] = db
+        if e.get("last") == seen_iso:
             continue                     # same heard event re-served every run
         else:
             e["last"] = max(e.get("last", ""), seen_iso)
@@ -3686,6 +3699,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .sig {{ display:inline-block; font-size:12px; line-height:1; letter-spacing:-1px;
             vertical-align:middle; white-space:nowrap; }}
     .sig .sig-off {{ color:#3c3c3c; }}
+    /* F46: the stair gets its own column — fixed centred cell so bars of
+       consecutive rows sit exactly under each other. */
+    td.snr {{ text-align:center; }}
     /* F31: external map link on node names (only when the full key is known) */
     table.sortable a {{ color:inherit; text-decoration:none;
                         border-bottom:1px dotted #585; }}
@@ -3822,9 +3838,10 @@ SORT_JS = """(function () {
             // Initial state: the merged nodes table opens sorted by "Last seen"
             // (column 2, age ascending = freshest first, matching the server
             // row order); every other table starts with its first column asc.
-            // F32: the MeshCom table opens by "Last heard" (column 1) too.
+            // F32: the MeshCom table opens by "Last seen" (column 2) too —
+            // F46 gave it the Node column, so the age column moved to idx 2.
             var init = (t.id === 'tbl-nodes' && ths.length > 2) ? 2
-                     : (t.id === 'tbl-meshcom' && ths.length > 1) ? 1 : 0;
+                     : (t.id === 'tbl-meshcom' && ths.length > 2) ? 2 : 0;
             activate(ths[init], init, 'asc');
         }
     });
@@ -3931,25 +3948,61 @@ def keymap_bar_html():
             '/*__KEYMAPJS__*/')
 
 
-def snr_cell_html(db):
-    """One live-SNR cell: F30 stairs + dB number (shared by both tables)."""
-    color = "#7f7" if db >= -6 else ("#fd5" if db >= -18 else "#f95")
-    lvl = snr_level(db)                              # F30: signal stairs
-    stair = ('<span class="sig">'
-             + (f'<span style="color:{color}">{BAR_CHARS[:lvl]}</span>' if lvl else "")
-             + f'<span class="sig-off">{BAR_CHARS[lvl:]}</span></span>')
+# F46: the SNR stair and its dB number live in separate cells — with one cell
+# per row the bars stand exactly under each other (before, the variable-width
+# "+12.34" text next to the stair shifted bars horizontally). Value semantics
+# changed with the same stroke: the column shows the SNR of each node's most
+# recent sighting (state "snr_db", filled by both update functions), so every
+# row carries a value and not just this run's list. Rows heard in this very
+# run render in full signal colour, older values dim one step — the user sees
+# what is live and what is history. The title names the minute.
+def snr_color(db):
+    return "#7f7" if db >= -6 else ("#fd5" if db >= -18 else "#f95")
+
+
+def snr_bar_cell_html(db, live):
+    if db is None:
+        return '<td class="snr"></td>'
+    color = snr_color(db) if live else "#5b8b5b"
+    lvl = snr_level(db)                          # F30: signal stairs
+    return ('<td class="snr" style="color:' + color + '">'
+            '<span class="sig">'
+            + (f'<span style="color:{color}">{BAR_CHARS[:lvl]}</span>' if lvl else "")
+            + f'<span class="sig-off">{BAR_CHARS[lvl:]}</span></span></td>')
+
+
+def snr_db_cell_html(db, live):
+    if db is None:
+        return '<td class="num">-</td>'
+    color = snr_color(db) if live else "#5b8b5b"
     return (f'<td class="num" style="color:{color}" data-sort="{db:.2f}">'
-            f'{stair} {db:+.2f}</td>')
+            f'{db:+.2f}</td>')
+
+
+# F46: one column layout shared by both neighbor tables — same percentage
+# widths on two independent 100% tables is the only way to line their columns
+# up vertically. MeshCom gained the empty "Node" column to take part.
+COLGROUP_HTML = ('<colgroup>'
+                 '<col style="width:14%">'      # Key prefix / Station
+                 '<col style="width:26%">'      # Node
+                 '<col style="width:12%">'      # Last seen
+                 '<col style="width:12%">'      # SNR bar
+                 '<col style="width:10%">'      # Last SNR (dB)
+                 '<col style="width:10%">'      # Best SNR (dB)
+                 '<col style="width:10%">'      # Worst SNR (dB)
+                 '<col style="width:6%">'       # Sightings
+                 '</colgroup>')
 
 
 def build_meshcom_table(state, fresh_db, now_utc):
     """F32: sortable all-stations-ever table for the MeshCom (433) side.
 
     Same shape as the MeshCore table: station callsign (GW badge when the
-    device saw it answering as gateway), last seen, live SNR from this
-    run's --mheard reply (stairs), historical best/worst, sightings.
-    Newest first — and unlike the device's own list (12 h window) our
-    state keeps every station ever heard.
+    device saw it answering as gateway), last seen, "Last SNR" (F46: this
+    run's --mheard value when live, else the SNR of the station's most recent
+    hearing from state "snr_db"; stairs and dB value in separate columns),
+    historical best/worst, sightings. Newest first — and unlike the device's
+    own list (12 h window) our state keeps every station ever heard.
     """
     items = []
     for key, e in (state or {}).items():
@@ -3971,28 +4024,44 @@ def build_meshcom_table(state, fresh_db, now_utc):
         sights = int(e.get("sightings", 0))
         badge = '<span class="ext">GW</span>' if e.get("gw") == "Y" else ""
         db = (fresh_db or {}).get(key)
-        snr_cell = snr_cell_html(db) if db is not None else '<td class="num">-</td>'
+        live = db is not None
+        if db is None:
+            db = e.get("snr_db")
+            try:
+                db = float(db)
+            except (TypeError, ValueError):
+                db = None                    # old state entry, never re-heard yet
         trs.append(
             f'<tr data-order="{i}">'
             f'<td data-sort="{key.lower()}">{htmllib.escape(key)}{badge}</td>'
+            '<td></td>'                          # F46: shared layout, no name here
             f'<td class="num" title="{seen_iso}" data-sort="{age}">{humanize_secs(age)}</td>'
-            f'{snr_cell}'
-            f'<td class="num" style="color:#7f7" data-sort="{best:.2f}">{best:+.2f}</td>'
-            f'<td class="num" style="color:#f95" data-sort="{worst:.2f}">{worst:+.2f}</td>'
+            + snr_bar_cell_html(db, live)
+            + ((f'<td class="num" style="color:{snr_color(db)}" title="heard this run" '
+                f'data-sort="{db:.2f}">{db:+.2f}</td>') if live and db is not None else
+               (f'<td class="num" style="color:#5b8b5b" title="{seen_iso}" '
+                f'data-sort="{db:.2f}">{db:+.2f}</td>' if db is not None
+                else '<td class="num">-</td>'))
+            + f'<td class="num" style="color:#7f7" data-sort="{best:.2f}">{best:+.2f}</td>'
+            + f'<td class="num" style="color:#f95" data-sort="{worst:.2f}">{worst:+.2f}</td>'
             f'<td class="num" data-sort="{sights}">{sights}</td></tr>')
-    return ('<table class="sortable" id="tbl-meshcom"><thead><tr>'
-            '<th>Station</th>'
-            '<th class="num">Last heard</th><th class="num">SNR (dB)</th>'
+    return ('<table class="sortable" id="tbl-meshcom">' + COLGROUP_HTML + '<thead><tr>'
+            '<th>Station</th><th>Node</th>'
+            '<th class="num">Last seen</th><th class="num">SNR</th>'
+            '<th class="num">Last SNR (dB)</th>'
             '<th class="num">Best SNR (dB)</th><th class="num">Worst SNR (dB)</th>'
             f'<th class="num">Sightings</th></tr></thead><tbody>{"".join(trs)}</tbody></table>')
 
 
 def build_merged_table(rows, state, now_utc):
-    """One sortable table for every node ever heard; this run's rows add the live SNR.
+    """One sortable table for every node ever heard; each row shows the SNR of its most recent sighting.
 
     The nodes-ever state (kept fresh by update_nodes_ever before this is called)
-    supplies last-seen / best / worst / sightings; a row that did not appear in this
-    run's reply shows its stored age and "-" for the live SNR column. Newest first.
+    supplies last-seen / best / worst / sightings and the F46 "snr_db" (value of
+    the newest sighting); a row heard again in this run shows its fresh age and
+    the live value in full colour, older values render dimmed. A state entry
+    written before F46 has no "snr_db" yet — its row shows "-" until the next
+    sighting. Newest first.
     """
     fresh_db = {key: round(snr / 4, 2) for key, _age, snr in rows}
     items = []
@@ -4016,28 +4085,32 @@ def build_merged_table(rows, state, now_utc):
         worst = float(e.get("worst_db", 0.0))
         sights = int(e.get("sightings", 0))
         db = fresh_db.get(key)
-        if db is not None:
-            color = "#7f7" if db >= -6 else ("#fd5" if db >= -18 else "#f95")
-            lvl = snr_level(db)                      # F30: signal stairs
-            stair = ('<span class="sig">'
-                     + (f'<span style="color:{color}">{BAR_CHARS[:lvl]}</span>' if lvl else "")
-                     + f'<span class="sig-off">{BAR_CHARS[lvl:]}</span></span>')
-            snr_cell = (f'<td class="num" style="color:{color}" data-sort="{db:.2f}">'
-                        f'{stair} {db:+.2f}</td>')
-        else:                                     # not heard this run -> no live value
-            snr_cell = '<td class="num">-</td>'
+        live = db is not None
+        if db is None:
+            db = e.get("snr_db")
+            try:
+                db = float(db)
+            except (TypeError, ValueError):
+                db = None                    # pre-F46 state entry, not re-heard yet
+        db_cell = ((f'<td class="num" style="color:{snr_color(db)}" title="heard this run" '
+                    f'data-sort="{db:.2f}">{db:+.2f}</td>') if live and db is not None else
+                   (f'<td class="num" style="color:#5b8b5b" title="{seen_iso}" '
+                    f'data-sort="{db:.2f}">{db:+.2f}</td>' if db is not None
+                    else '<td class="num">-</td>'))
         trs.append(
             f'<tr data-order="{i}">'
             f'<td class="key" data-sort="{key}">{key}</td>'
             f'{name_cell}'
             f'<td class="num" title="{seen_iso}" data-sort="{age}">{humanize_secs(age)}</td>'
-            f'{snr_cell}'
-            f'<td class="num" style="color:#7f7" data-sort="{best:.2f}">{best:+.2f}</td>'
+            + snr_bar_cell_html(db, live)
+            + db_cell
+            + f'<td class="num" style="color:#7f7" data-sort="{best:.2f}">{best:+.2f}</td>'
             f'<td class="num" style="color:#f95" data-sort="{worst:.2f}">{worst:+.2f}</td>'
             f'<td class="num" data-sort="{sights}">{sights}</td></tr>')
-    return ('<table class="sortable" id="tbl-nodes"><thead><tr>'
+    return ('<table class="sortable" id="tbl-nodes">' + COLGROUP_HTML + '<thead><tr>'
             '<th>Key prefix</th><th>Node</th>'
-            '<th class="num">Last seen</th><th class="num">SNR (dB)</th>'
+            '<th class="num">Last seen</th><th class="num">SNR</th>'
+            '<th class="num">Last SNR (dB)</th>'
             '<th class="num">Best SNR (dB)</th><th class="num">Worst SNR (dB)</th>'
             f'<th class="num">Sightings</th></tr></thead><tbody>{"".join(trs)}</tbody></table>')
 

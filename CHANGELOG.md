@@ -4,6 +4,17 @@ Deploy log by date. Feature-by-feature documentation lives in
 [FEATURES.md](FEATURES.md); the F-numbers there are the same IDs you find in
 engine comments and test file names.
 
+## 2026-12-06
+
+- F46 is new: **"Last SNR" fills every row; stairs get their own column; both tables aligned.**
+  State entries gained `snr_db` (SNR of the most recent sighting; never regressed by older
+  re-served events), the SNR column became **Last SNR (dB)** with live values in full colour and
+  history dimmed (title = sighting minute) — rows not in this run's reply are no longer empty.
+  Stair and dB number moved into separate cells (bars align), and both neighbor tables share one
+  `<colgroup>` (MeshCom gained an empty Node column + "Last seen" header) so their columns line
+  up. `MESHBOX_VERSION` → 1.46.0. Suite `tests/test-f46.py` (18 checks, own CI step);
+  `test-f28`/`test-f30`/`test-f32` assertions updated to the new markup.
+
 ## 2026-12-05
 
 - F45 is new: **software version + git footer** — the engine now carries a SemVer

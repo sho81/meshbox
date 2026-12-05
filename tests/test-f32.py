@@ -101,9 +101,13 @@ html = mn.build_meshcom_table(st3, {"EXAMPLE-99": 12.0}, NOW)
 check("t5a newest first", html.index("EXAMPLE-99") < html.index("DK0MAV-12"))
 check("t5b title=ISO seen", 'title="2026-11-23 19:00:00 UTC"' in html)
 check("t5c live cell has stairs+sort", 'data-sort="12.00"' in html and "\u2587" in html)
-check("t5d stale row plain -", html.count('<td class="num">-</td>') == 1)
+check("t5d stale row shows last heard SNR dim (F46)",
+      '<td class="num" style="color:#5b8b5b" title="2026-11-23 18:59:00 UTC" '
+      'data-sort="-9.00">-9.00</td>' in html
+      and '<td class="num">-</td>' not in html, html[html.find("DK0MAV-12")][:420])
 check("t5e GW badge on dk0mav", '<span class="ext">GW</span>' in html)
-check("t5f table id+headers", 'id="tbl-meshcom"' in html and "Last heard" in html)
+check("t5f table id+headers", 'id="tbl-meshcom"' in html
+      and "Last seen" in html and "Last SNR (dB)" in html)
 check("t6 empty state message", "no MeshCom stations recorded yet"
       in mn.build_meshcom_table({}, None, NOW))
 
@@ -113,7 +117,7 @@ page = mn.HTML_TEMPLATE.format(
     table="<table/>", keymap_bar="", meshcom_table="<h3>MeshCom Neighbors</h3>TBL",
     extra_sections="", src_port="p", version_footer=mn.version_footer_html())
 check("t7a slot rendered", "<h3>MeshCom Neighbors</h3>TBL" in page)
-check("t7b SORT_JS inits tbl-meshcom col 1",
-      "tbl-meshcom" in mn.SORT_JS and "? 1 : 0" in mn.SORT_JS)
+check("t7b SORT_JS inits tbl-meshcom col 2 (F46 layout)",
+      "tbl-meshcom" in mn.SORT_JS and "? 2 : 0" in mn.SORT_JS)
 
 print(f"\n{len(sys.argv) and 'F32'} all checks passed")

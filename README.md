@@ -146,6 +146,7 @@ python3 tests/test-f42.py mesh-neighbors.py
 python3 tests/test-f43.py mesh-neighbors.py
 python3 tests/test-f44.py            # the mirror script needs no engine argument
 python3 tests/test-f45.py mesh-neighbors.py
+python3 tests/test-f46.py mesh-neighbors.py
 ```
 
 All suites run on every push via GitHub Actions (`.github/workflows/test.yml`).

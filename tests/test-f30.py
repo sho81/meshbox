@@ -95,10 +95,11 @@ STATE = {"AABB0011": {"last": "2026-11-23 12:00:00 UTC", "best_db": 5.0, "worst_
 table = mn.build_merged_table([("AABB0011", 0, 16)], STATE, NOW)  # snr 16/4 = +4 -> 7 steps
 check("t5 live cell: colored prefix + dim rest + data-sort kept",
       '<span class="sig"><span style="color:#7f7">▁▂▃▄▅▆▇</span>'
-      '<span class="sig-off">█</span></span> +4.00</td>' in table
-      and 'data-sort="4.00"' in table, table[table.find("AABB0011"):][:340])
-check("t5 no-live row keeps plain '-' (no stairs)",
-      '<td class="num">-</td>' in table)
+      '<span class="sig-off">█</span></span></td>' in table
+      and '<td class="num" style="color:#7f7" title="heard this run" '
+          'data-sort="4.00">+4.00</td>' in table, table[table.find("AABB0011"):][:340])
+check("t5 no-last-snr row keeps plain '-' (no stairs)",
+      '<td class="snr"></td>' in table and '<td class="num">-</td>' in table)
 
 # ------------------------------------------------------------------- t6 untouched
 i = table.find("AABB0011")

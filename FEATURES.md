@@ -995,3 +995,36 @@ page's last footer, content/href, hex acceptance + 7-char shortening, junk and
 injection rejection, missing file, box-config relocation via a staged engine
 copy). Old suites that format `HTML_TEMPLATE` themselves (`test-f21`, `test-f32`)
 gained the `version_footer` argument.
+
+## F46 · "Last SNR" for every row + separate stair/value columns — introduced 2026-12-06
+
+User asks: why do only the first rows have an SNR, is the column named right,
+and can the stairs align? All three were real gaps.
+
+**Semantics**: the state entries gained a new field `snr_db` — SNR of each
+node's/station's **most recent sighting**, written by both update functions on
+create and on every newer sighting (guarded: an older re-served event never
+regresses it; on MeshCom the value is stored even when the same heard event is
+re-served and the sighting skip fires). The column is renamed **Last SNR (dB)**
+and now fills **every** row, not just rows in this run's reply — that was the
+answer to "only the first 5 rows have SNR": the old column showed *this cron
+minute's* repeater list only. Values measured in this run render in full
+signal colour with title "heard this run"; older values render dimmed with the
+sighting minute as title. Pre-F46 state entries have no `snr_db` yet — they
+show `-` until the next sighting (Adverts return within minutes).
+
+**Layout**: the F30 stair and the dB number are now **separate `<td>`s** (bar
+column centred via `td.snr`, value right-aligned) — one bar per row means the
+bars stand exactly under each other; before, the variable-width "+12.34" text
+next to the stair shifted rows horizontally. Both tables share one
+**COLGROUP** (8 percentage columns summing to 100 %) so MeshCore and MeshCom
+columns line up vertically; MeshCom gained the (empty) Node column and the
+"Last seen" header to take part. SORT_JS initial sort: both tables now open on
+column 2 ("Last seen").
+
+**Tests**: `tests/test-f46.py` — 18 checks (state field create/overwrite/no-
+regress on both sides, header order, live-vs-dim rendering, pre-F46 `-`,
+colgroup identity + width sum, 8-cell MeshCom rows, JS init columns,
+data-sort placement). Updated: `test-f28` (header/init strings), `test-f30`
+(split-cell markup), `test-f32` (dim fallback replaces plain `-`, header
+rename, init col 2).
