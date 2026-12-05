@@ -1,4 +1,4 @@
-# Feature history (F1–F41)
+# Feature history (F1–F42)
 
 F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -826,3 +826,46 @@ documentation ranges and locally administered `02:…` MACs, and the real values
 Deliberately **not** in this feature: no route, no interface and no NetworkManager change on
 the box (it stays an endpoint), no `unattended-upgrades`, no `APT::Periodic`, no https anywhere
 in the apt chain, and no release upgrade over Hamnet (1.5–2 GB — that stays a LAN job).
+
+## F42 · Operating system section; package source moved up — engine live since 2026-12-05
+
+User spec 2026-12-05: the page answers "what is this machine" before "how do I reach
+it". A new `Operating system` block sits between the USB watchdog and Network
+interfaces, and the F41 `Package source` block moved directly below it — one question
+chain: what runs here → what is pending → where would it come from.
+
+**What the block shows** (kv-table, same style as the package-source block): distro from
+`/etc/os-release`, kernel + arch from `uname`, board model from
+`/proc/device-tree/model`, memory available (MemTotal/MemAvailable), load 1/5/15,
+systemd state (`is-system-running` + failed-units count, red on `degraded` or any
+failure), **open updates** and the last `status installed` line from `dpkg.log`
+(tail-only read; the row is simply absent on a box without dpkg). Deliberately not
+repeated here: Started/uptime (header table, F38), zones/NTP (Clock & NTP),
+temperatures (F25), disks (Storage F19), boot history (F37/F39).
+
+**Open updates counter.** `apt list --upgradable` reads only the local index — no
+network, the F41 rule stands — but it is still an apt process every cron minute
+without a cache, so the count lives in `os-facts.json` and is recomputed at most every
+`OS_APT_COUNT_TTL_S = 1800` (30 min, user's choice). A failing apt list keeps the
+previous count; its age is always rendered, and a count older than two TTLs turns red
+(that apt keeps failing is the fact, not the number). The row carries the F41 index
+date on purpose: "7 pending, index 20261130" is only readable together.
+
+**"When does apt run next?" — the static hint.** F41 decided the selector runs only
+inside the maintenance window, never on a timer, so there is no schedule to compute
+and inventing one would be a lie. The package-source block gained a `Maintenance
+window` row built from the existing window config (`window_label`/
+`last_window_start`/`next_window_start`, F37): inside the window it says **open now
+(started X ago)**, outside it names the next slot with a countdown. Same honest
+source as the header's `Next reboot` row.
+
+**Tests**: `tests/test-f42.py` — 25 checks: page order OS < Package source < Network
+interfaces (t1); the None switch and the empty-dict hint (t2); row rendering and
+row-dropping for unreadable keys (t3); dpkg tail parsing incl. junk and missing log
+(t4/t5); upgradable counting for both apt-list spellings, hint lines ignored (t6);
+TTL cache: fresh means no runner call, expired recounts and rewrites (t7); a failing
+apt list keeps the old count and two-TTL-old counts shout (t8); unknown-in-red and
+"none" (t9/t10); services row shout rules (t11); window row open-now vs.
+next-slot+countdown (t12); constants (t13); and every new function stays local — no
+socket/http anywhere in their source (t14). Moving the package-source block broke no
+ordering assertion in the F26/F36/F37/F41 suites.

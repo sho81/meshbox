@@ -43,6 +43,15 @@ engine comments and test file names.
   `tests/test-f41.py` (69 checks); suites re-run against the engine installed on the box.
 - Not done on purpose: no `apt-get upgrade` yet (139 packages are upgradable, no newer kernel
   than the running one), and the airOS port-forward is the operator's step.
+- **F42 committed (not yet deployed):** new `Operating system` block above `Network
+  interfaces` — distro, kernel+arch, board model, memory, load, systemd state/failed units,
+  open updates from the local apt index (cached 30 min in `os-facts.json`, red when the
+  counter itself goes stale), last dpkg action; the `Package source` block moved directly
+  below it, and it gained the `Maintenance window` row (configured slot + countdown /
+  "open now") as the honest static answer to "when does apt run next" — F41's manual-window
+  decision stands, no timer, no unattended-upgrades. `tests/test-f42.py` (25 checks); all
+  existing suites re-run green (f18/f19 fail identically before and after — path
+  resolution when invoked from tests/, unrelated).
 
 ## 2026-12-04
 

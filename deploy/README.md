@@ -48,6 +48,11 @@ plain `http`, no TLS, because nothing may be encrypted on the Hamnet path and ap
 | `meshbox-apt-proxy-select.sh` | box:`/usr/local/bin/` | probes the list, writes the apt drop-in, records `apt-proxy.json` for the page |
 | `apt.conf.d-99-meshbox-hamcache` | box:`/etc/apt/apt.conf.d/` | starting point the selector overwrites; safe default (no proxy), archives on the USB stick |
 
+Since F42 the page shows this block directly under the `Operating system` block, and the
+block carries a `Maintenance window` row: the configured slot (same one the reboot
+policy uses) with a live countdown, or "open now" — the manual window is the only
+"next apt contact" there is.
+
 The addresses in `apt-proxy.conf.example` are RFC 5737 examples — this repo is public, so the
 real LAN and Hamnet addresses go on the box (and in the plan), never into git. The same rule
 covers names: the dashboard learns which machine hides behind an address from

@@ -3257,6 +3257,10 @@ def render_apt_source_html(st, now_utc):
     if isinstance(epoch, int):
         when = f"{when} ({humanize_secs(int(now_utc.timestamp()) - epoch)} ago)"
     facts.append(("Selected", htmllib.escape(str(when or "never"))))
+    # F42: the honest answer to "when is the next apt contact" — F41 decided the
+    # selector runs only inside the maintenance window, so the page shows THAT
+    # slot (static config, live countdown) instead of inventing a schedule.
+    facts.append(("Maintenance window", apt_window_tag(now_utc)))
     idx = st.get("index_date")
     age = apt_index_age_days(idx, now_utc)
     if age is None:
@@ -3303,6 +3307,226 @@ def apt_source_tag(st, now_utc):
     if not bits:
         return None
     return "apt " + " | ".join(bits)
+
+
+def apt_window_tag(now_utc):
+    """F42: the static-hint line for the manual apt window. F41's design says the
+    selector runs INSIDE the maintenance window and never on a timer — so there is
+    no scheduled next contact to compute, only the configured window slot. The page
+    states that slot and counts down to it; if the window is open right now it says
+    so instead of pointing at next week."""
+    if reboot_window_open(now_utc):
+        start = last_window_start(now_utc)
+        return (f"{htmllib.escape(window_label())} &mdash; <b>open now</b> "
+                f"(started {humanize_secs(int((now_utc - start).total_seconds()))} ago)")
+    nxt = next_window_start(now_utc)
+    return (f"{htmllib.escape(window_label())} &mdash; next "
+            f"{htmllib.escape(nxt.strftime('%Y-%m-%d %H:%M UTC'))} "
+            f"({humanize_secs(int((nxt - now_utc).total_seconds()))} ahead)")
+
+
+# ---------------------------------------------------------------------------
+# Operating system (F42)
+#
+# The facts nobody else on the page owns: which distro and kernel this box runs,
+# what hardware it is, memory/load, systemd health, the last dpkg action, and how
+# many updates the (F41) index says are waiting. Everything is read LOCALLY — the
+# F41 rule stands: the engine never touches the network in a cron minute. The
+# one real command (apt list --upgradable) reads only the local index; it is a
+# process worth caching, so the count is recomputed at most every TTL and served
+# from os-facts.json in between (the keymap-update pattern, one step smaller).
+# Uptime/Started lives in the header table (F38), zones/NTP in Clock & NTP,
+# temperatures in F25, disks in Storage F19 — deliberately not repeated here.
+OS_APT_COUNT_TTL_S = 1800        # recount upgradable packages at most every 30 min
+OS_STATE_FILE = os.path.join(STATE_DIR, "os-facts.json")
+DPKG_LOG = "/var/log/dpkg.log"
+
+
+def dpkg_last_action(path=DPKG_LOG):
+    """Last 'status installed' line of dpkg.log -> (stamp, package, version).
+    Only the file tail is read (logrotate keeps it small anyway); no file or no
+    such line -> None, and the row is simply omitted."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 65536))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    hit = None
+    for ln in tail.splitlines():
+        m = re.match(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) status installed (\S+) (\S+)",
+                     ln)
+        if m:
+            hit = m.groups()
+    return hit
+
+
+def load_os_facts():
+    """Best-effort OS/hardware/systemd facts for the F42 block. Every key is
+    individually optional (a dev box has no /proc/device-tree, a minimal systemd
+    box no is-system-running); {} only when literally nothing could be read,
+    which switches the section off like the other None switches."""
+    facts = {}
+    try:
+        with open("/etc/os-release", encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln.startswith("PRETTY_NAME="):
+                    facts["os_pretty"] = ln.split("=", 1)[1].strip('"')
+                    break
+    except OSError:
+        pass
+    try:
+        u = os.uname()
+        facts["kernel"], facts["arch"] = u.release, u.machine
+    except OSError:
+        pass
+    try:
+        with open("/proc/device-tree/model", "rb") as f:
+            facts["model"] = f.read().decode("utf-8", "replace").strip("\x00").strip()
+    except OSError:
+        pass
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for ln in f:
+                key = ln.split(":", 1)[0]
+                if key in ("MemTotal", "MemAvailable"):
+                    facts["mem_" + key.lower() + "_kb"] = int(ln.split()[-2])
+                if facts.get("mem_memtotal_kb") and facts.get("mem_memavailable_kb"):
+                    break
+    except (OSError, ValueError):
+        pass
+    try:
+        parts = open("/proc/loadavg", encoding="utf-8").read().split()
+        facts["load"] = (parts[0], parts[1], parts[2])
+    except (OSError, IndexError):
+        pass
+    # systemctl may be absent or answer rc!=1 words (degraded) — stdout is the
+    # fact either way, so the return code is deliberately ignored (style of the
+    # timedatectl/vcgencmd reads above).
+    try:
+        out = subprocess.run(["systemctl", "is-system-running"], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+        if out:
+            facts["system_state"] = out
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        out = subprocess.run(["systemctl", "list-units", "--failed", "--no-legend",
+                              "--no-pager"], capture_output=True, text=True, timeout=5).stdout
+        facts["failed_units"] = sum(1 for ln in out.splitlines() if ln.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    last = dpkg_last_action()
+    if last:
+        facts["dpkg_last"] = last
+    return facts
+
+
+def apt_upgradable_state(now_utc, path=OS_STATE_FILE, ttl=OS_APT_COUNT_TTL_S,
+                        runner=None):
+    """F42: count of upgradable packages per the LOCAL apt index (apt list does
+    not fetch — the radio link stays out of this, as always). The count is kept
+    in a tiny state file and reused while it is younger than the TTL, so cron
+    minutes run apt at most once per TTL. A failing apt list keeps the previous
+    count (its age is always rendered, so a stale number never lies)."""
+    run = runner or subprocess.run
+    cached = None
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and isinstance(d.get("count"), int):
+            cached = d
+    except (OSError, ValueError):
+        pass
+
+    def _fresh(d):
+        return (isinstance(d, dict) and isinstance(d.get("counted_epoch"), int)
+                and int(now_utc.timestamp()) - d["counted_epoch"] < ttl)
+
+    if _fresh(cached):
+        return cached
+    try:
+        res = run(["apt", "list", "--upgradable"], capture_output=True, text=True,
+                  timeout=60, env={**os.environ, "LC_ALL": "C"})
+        if getattr(res, "returncode", 0) != 0 and not getattr(res, "stdout", ""):
+            raise subprocess.SubprocessError(f"rc={getattr(res, 'returncode', '?')}")
+        new = {"count": sum(1 for ln in res.stdout.splitlines() if "[upgradable" in ln),
+               "counted_utc": now_utc.strftime("%Y-%m-%d %H:%M UTC"),
+               "counted_epoch": int(now_utc.timestamp())}
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(new, f)
+            os.replace(tmp, path)
+        except OSError as e:
+            log(f"warning: cannot write {path}: {e}")
+        return new
+    except (OSError, subprocess.SubprocessError, AttributeError) as e:
+        log(f"warning: apt list --upgradable failed: {e}")
+        return cached
+
+
+def render_os_html(facts, apt_cnt, apt_st, now_utc):
+    """F42: the operating-system block, kv-table style like the package-source
+    block next to it (one question chain: what runs here → what is pending →
+    where would it come from)."""
+    if not facts:
+        return '<div class="none">no OS facts readable</div>'
+    rows = []
+    if facts.get("os_pretty"):
+        rows.append(("Operating system", htmllib.escape(str(facts["os_pretty"]))))
+    if facts.get("kernel"):
+        arch = f" ({htmllib.escape(str(facts['arch']))})" if facts.get("arch") else ""
+        rows.append(("Kernel", htmllib.escape(str(facts["kernel"])) + arch))
+    if facts.get("model"):
+        rows.append(("Hardware", htmllib.escape(str(facts["model"]))))
+    tot, avail = facts.get("mem_memtotal_kb"), facts.get("mem_memavailable_kb")
+    if tot and avail is not None:
+        rows.append(("Memory", f"{_human_bytes(int(avail) * 1024)} available of "
+                               f"{_human_bytes(int(tot) * 1024)}"))
+    if facts.get("load"):
+        rows.append(("Load 1/5/15 min", " / ".join(htmllib.escape(str(x))
+                                                   for x in facts["load"])))
+    state, failed = facts.get("system_state"), facts.get("failed_units")
+    if state is not None or failed is not None:
+        bad = (failed or 0) > 0 or state == "degraded"
+        tail = f" &middot; {int(failed)} failed unit(s)" if failed is not None else ""
+        val = htmllib.escape(str(state or "unknown")) + tail
+        if bad:
+            val = f'<b style="color:#c33">{val}</b>'
+        rows.append(("Services", val))
+    if apt_cnt is not None or facts:
+        # open updates: the counter's whole point is read together with the F41
+        # index date, so both stamps appear on one row.
+        c = apt_cnt.get("count") if isinstance(apt_cnt, dict) else None
+        bits = []
+        idx = (apt_st or {}).get("index_date")
+        if idx:
+            bits.append(f"index {htmllib.escape(str(idx))}")
+        if isinstance(apt_cnt, dict) and apt_cnt.get("counted_utc"):
+            ago = humanize_secs(max(0, int(now_utc.timestamp())
+                                    - int(apt_cnt.get("counted_epoch") or 0)))
+            bits.append(f"counted {htmllib.escape(str(apt_cnt['counted_utc']))} "
+                        f"({ago} ago)")
+        stamp = f" ({', '.join(bits)})" if bits else ""
+        if c is None:
+            val = '<b style="color:#c33">unknown (apt list failed)</b>' + stamp
+        else:
+            val = ("none" if c == 0 else f"{c} package(s)") + stamp
+            if c > 0 and int(now_utc.timestamp()) \
+                    - int(apt_cnt.get("counted_epoch") or 0) >= 2 * OS_APT_COUNT_TTL_S:
+                val = f'<b style="color:#c33">{val}</b>'  # older than 2 TTLs: apt kept failing
+        rows.append(("Open updates", val))
+    last = facts.get("dpkg_last")
+    if last:
+        stamp, pkg, ver = last
+        rows.append(("Last package action", f"{htmllib.escape(str(stamp))} &mdash; "
+                                            f"{htmllib.escape(str(pkg))} {htmllib.escape(str(ver))}"))
+    return ('<div style="font-size:11px;line-height:1.5"><table class="kv">\n'
+            + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>\n" for k, v in rows)
+            + "</table></div>")
 
 
 RB_ISO = "%Y-%m-%d %H:%M:%S UTC"      # F38: the "Started ..." format for the next reboot
@@ -3770,7 +3994,7 @@ def build_merged_table(rows, state, now_utc):
 def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp=None,
                ups=None, wd_devices=None, storages=None, temps=None, temps_ever=None,
                nets=None, net_heal=None, meshcom_ever=None, meshcom_fresh=None,
-               reboot_st=None, boot_st=None, apt_st=None):
+               reboot_st=None, boot_st=None, apt_st=None, os_facts=None, apt_cnt=None):
     if nodes_ever is not None:
         table = build_merged_table(rows, nodes_ever, now_utc)
     else:
@@ -3791,7 +4015,20 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
     if wd_devices is not None:
         sections.append("<h3>USB device watchdog</h3>\n"
                         + render_usb_watchdog_html(wd_devices, now_utc))
-    # F26: how to reach the box — between watchdog and storage (user spec 2026-11-21).
+    # F42: "what is this machine, and what is pending on it" — the OS facts and the
+    # F41 package-source block form one question chain and sit above the network
+    # block by user spec (2026-12-05): package source moved up from under the
+    # policy blocks, directly below the OS block it explains.
+    if os_facts is not None:
+        sections.append("<h3>Operating system</h3>\n"
+                        + render_os_html(os_facts, apt_cnt, apt_st, now_utc))
+    # F41: rendered whenever a record or a broken record exists, so "the selector
+    # never ran" is visible too (the 2026-12-02 lesson: a mechanism nobody can
+    # see is a mechanism nobody trusts).
+    if apt_st is not None:
+        sections.append("<h3>Package source</h3>\n" + render_apt_source_html(apt_st, now_utc))
+    # F26: how to reach the box — after the machine/package blocks (user spec
+    # 2026-11-21, order refined by F42 user spec 2026-12-05).
     if nets is not None:
         sections.append("<h3>Network interfaces</h3>\n" + render_network_html(nets)
                         + render_net_heal_html(net_heal, now_utc))
@@ -3805,12 +4042,6 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
     # boot live" (the 2026-12-02 storm was invisible without it).
     if boot_st is not None:
         sections.append("<h3>Boot guard</h3>\n" + render_boot_guard_html(boot_st))
-    # F41: directly under the policy blocks — "where do the packages come from that
-    # make a kernel pending?" is the same question one step earlier. Rendered whenever
-    # a record or a broken record exists, so "the selector never ran" is visible too
-    # (the 2026-12-02 lesson: a mechanism nobody can see is a mechanism nobody trusts).
-    if apt_st is not None:
-        sections.append("<h3>Package source</h3>\n" + render_apt_source_html(apt_st, now_utc))
     # F19: physical storage (sd*) with size/usage/mounts — between watchdog and clock.
     if storages is not None:
         sections.append("<h3>Storage</h3>\n" + render_storage_html(storages))
@@ -3949,6 +4180,10 @@ def main():
     # F41: read-only view of what the window's selector last picked (apt-proxy.json).
     # The engine never probes a proxy: that would put radio time into every cron minute.
     apt_st = load_apt_proxy_state()
+    # F42: OS facts (all local reads) plus the cached upgradable count — apt list
+    # reads only the local index and runs at most once per OS_APT_COUNT_TTL_S.
+    os_facts = load_os_facts()
+    apt_cnt = apt_upgradable_state(now_utc)
 
     cores = [p for p in infos if p["role"] == "meshcore"]
     if len(cores) > 1:
@@ -3973,7 +4208,8 @@ def main():
                ups=ups, wd_devices=wd_devices, storages=storages,
                temps=temps, temps_ever=temps_ever, nets=nets, net_heal=net_heal,
                meshcom_ever=meshcom_ever, meshcom_fresh=meshcom_fresh,
-               reboot_st=reboot_st, boot_st=boot_st, apt_st=apt_st)
+               reboot_st=reboot_st, boot_st=boot_st, apt_st=apt_st,
+               os_facts=os_facts, apt_cnt=apt_cnt)
     def _role_tag(p):
         return p["role"] + ("(stale)" if p.get("stale") else "")
     roles = ", ".join(f"{os.path.basename(p['port'])}={_role_tag(p)}" for p in infos)
