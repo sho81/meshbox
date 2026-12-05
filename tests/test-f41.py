@@ -198,7 +198,9 @@ check("t6 the service port is filtered with a counter, everything else falls thr
 check("t7 MSS clamp for Hamnet peers only (airOS cannot clamp)",
       "tcp option maxseg size set 1360" in NFT
       and re.search(r"chain clamp \{[^}]*hook output", NFT, re.S) is not None
-      and "ip saddr @hamnet tcp option maxseg" in NFT, "")
+      and "ip daddr @hamnet tcp option maxseg" in NFT, "")
+check("t7 the clamp matches the peer, not this host (saddr in output would never match)",
+      "ip saddr @hamnet tcp option maxseg" not in NFT, "")
 check("t7 a rate limit exists because airOS has none",
       "limit rate" in NFT, "")
 

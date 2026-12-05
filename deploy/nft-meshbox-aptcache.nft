@@ -54,10 +54,12 @@ table inet meshbox_aptcache {
 
     chain clamp {
         type filter hook output priority 10; policy accept;
-        meta nfproto ipv4 tcp flags syn,ack ip saddr @hamnet tcp option maxseg size set 1360
+        meta nfproto ipv4 tcp flags syn,ack ip daddr @hamnet tcp option maxseg size set 1360
         # 1500-byte segments are useless across the Hamnet radio path: the download
-        # stalls silently after a few MB. The cache host is the TCP server, so its
-        # MSS travels in the SYN/ACK — that is the packet to clamp, and only for
-        # Hamnet peers, never for the home LAN or this host's own SSH sessions.
+        # stalls silently after a few MB. MSS is negotiated once, in the handshake, and
+        # the cache host is the TCP server — so the packet to clamp is its SYN/ACK. In
+        # the output hook that packet's *source* is this host and its *destination* is
+        # the Hamnet peer, hence daddr (saddr here would match nothing, ever). Hamnet
+        # peers only: never the home LAN, never this host's own SSH sessions.
     }
 }

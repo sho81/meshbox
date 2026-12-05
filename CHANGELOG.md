@@ -4,6 +4,24 @@ Deploy log by date. Feature-by-feature documentation lives in
 [FEATURES.md](FEATURES.md); the F-numbers there are the same IDs you find in
 engine comments and test file names.
 
+## 2026-12-05
+
+- F41 is **live on two machines** (the Hamnet lane is the one piece still missing, so the site
+  has never used it): `apt-cacher-ng 3.7.4` on the cache host with this repo's config as
+  `local.conf` and the distro `acng.conf` renamed to `.dpkg-dist` (its ~12 `Remap-` lines merge
+  with ours, a drop-in cannot close them), the nft source ACL in its own table enabled at boot,
+  `AdminAuth` set in `security.conf` (the password stays on the host), and on the box the
+  selector, the candidate list, the apt drop-in plus `apt_source_names` in `box-config.json`.
+  `apt-daily.timer` / `apt-daily-upgrade.timer` are masked: the maintenance window stays the only
+  thing that puts package traffic on the radio.
+- First index over the cache: 20.8 MB in 110 s, index age 28 d to 0 d. The page row reads
+  `Package source | ok -> <cache host>` with address, selection time, index age and candidates.
+- Fixed from the live dry-run: the MSS clamp matched `ip saddr @hamnet` in the output hook, where
+  the SYN/ACK's peer is the **destination** — the rule could never have matched. New check in
+  `tests/test-f41.py` (69 checks); suites re-run against the engine installed on the box.
+- Not done on purpose: no `apt-get upgrade` yet (139 packages are upgradable, no newer kernel
+  than the running one), and the airOS port-forward is the operator's step.
+
 ## 2026-12-04
 
 - F41: **package source over Hamnet** — artifacts and engine view in the repo, **nothing

@@ -66,12 +66,25 @@ sudo nft -c -f /etc/nftables.conf && sudo systemctl enable --now nftables
 sudo systemctl restart apt-cacher-ng
 ```
 
-Check what the daemon really read (an empty value in a config file can mean "unset"):
+Check what the daemon really read (an empty value in a config file can mean "unset"). One
+variable per call — `acngtool printvar A B C` prints the first value and then a usage error:
 
 ```bash
-sudo /usr/lib/apt-cacher-ng/acngtool printvar ForceManaged PassThroughPattern Remap- CacheDir
+for v in ForceManaged PassThroughPattern MaxDlSpeed ExThreshold KeepExtraVersions CacheDir; do
+  printf "%-18s %s\n" "$v" "$(sudo /usr/lib/apt-cacher-ng/acngtool printvar $v | head -1)"
+done
 df -m /var/cache/apt-cacher-ng                             # feed this to --cache-disk below
 ```
+
+Then prove the two properties the design depends on, with curl through the proxy: the three
+repositories of the box answer `200`, a foreign host and the archive root answer **403**, and a
+CONNECT attempt (`curl -p -x http://127.0.0.1:3142 https://deb.debian.org/`) dies without a
+tunnel. Read the nft counters after a window run: `nft list table inet meshbox_aptcache` — the
+`counter drop` line staying at zero means the ACL never had to refuse anybody.
+
+Verified on the host 2026-12-05: `AdminAuth` is set in `/etc/apt-cacher-ng/security.conf`
+(0640 root:apt-cacher-ng, password never in this repo); the read-only info page still answers
+`200` without credentials, which is what upstream does.
 
 Set `AdminAuth` in `/etc/apt-cacher-ng/security.conf` before anyone opens
 `http://<host>:3142/acng-report.html`: the admin buttons on that page are unauthenticated as

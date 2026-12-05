@@ -8,8 +8,8 @@
 #    candidate has to be chosen before apt runs, not retried by apt;
 #  * the right candidate depends on where the box physically stands: in this house
 #    the LAN address of the cache host is ~40x faster and costs no radio time, at
-#    the site 198.51.100.0/24 is the SITE's own LAN (ARP goes nowhere) and only a
-#    44 address reaches anything;
+#    the site's own LAN is somebody else's (198.51.101.0/24 in the plan's example,
+#    ARP goes nowhere from there) and only a 44 address reaches anything;
 #  * a 44 address at an endpoint can be re-assigned — then the stale candidate is
 #    skipped and the page says so instead of apt failing silently.
 #

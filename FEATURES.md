@@ -736,7 +736,7 @@ nothing (t15), fsync/atomicity of both files (t16), F36 ladder honours the lock
 pruning (t18), deploy artifacts carry the plan: `Storage=persistent` undoing
 the RPi OS default, mount data=ordered, unit ordering (t19).
 
-## F41 · Package source over Hamnet (apt-cacher-ng) — artifacts 2026-12-04, not deployed yet
+## F41 · Package source over Hamnet (apt-cacher-ng) — cache host and box live since 2026-12-05, Hamnet lane still waiting for the port-forward
 
 The box sits at its site without internet, and its apt index was 28 days old when this
 feature was planned — the F37 policy can only reboot for a kernel it is able to download.
@@ -744,6 +744,17 @@ Plan: `DK0MAV-Apt-Cache-Hamnet-Plan-F41.md`. Two constraints shaped the design: 
 encryption on the Hamnet path** (AFuV § 16 — apt stays plain `http`, integrity comes from
 the signed `InRelease`, not from TLS), and **Hamnet must not become an internet provider**
 — so the box gets one package destination, not a way out.
+
+**Live since 2026-12-05** (cache host + box; only the airOS port-forward is missing, so the site
+lane has never carried a byte yet). Measured, not assumed: the three repositories answer 200
+under their own cache namespaces while a foreign host and the archive root answer **403**, and a
+CONNECT attempt dies without a tunnel; `acngtool printvar` (one variable per call — several in
+one invocation is a syntax error, not a feature) confirms `ForceManaged=1`, an empty
+`PassThroughPattern`, `MaxDlSpeed=400`, `ExThreshold=14`. The first `apt-get update` through the
+cache pulled 20.8 MB in 110 s and moved the index from 28 days old to fresh, which is the whole
+point of the feature. One real bug fell out of the nft dry-run: the MSS clamp has to match
+`ip daddr @hamnet` in the output hook — the SYN/ACK travels *to* the peer, so with `saddr` the
+rule could never have matched. The suite grew a check for exactly that (t7, now 69 checks).
 
 **One lane, one cache host** (decided 2026-12-04). A Pi on the home LAN runs
 apt-cacher-ng; from the Hamnet it is reached through a port-forward on our gateway node
