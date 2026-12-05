@@ -116,6 +116,25 @@ A pending kernel is then handled by the F37 policy, not here. Nothing in F41 reb
 anything, and nothing in it may add a route or an interface to the box — the box stays an
 endpoint (the F41 suite fails the build if such a line appears).
 
+### Pulling packages down that lane
+
+The cache makes an upgrade affordable, it does not make it automatic: `apt-daily*`
+timers are masked on the box, the maintenance window is the only trigger. Two things
+this run (2026-12-05, 139 packages) taught:
+
+* **Kernel metapackages are invisible to `apt list --upgradable`.** Moving
+  `linux-image-rpi-v8` from one kernel to the next installs *new* packages, so the
+  plain `upgrade` solver holds it back and the metapackage never appears in the list.
+  Ask `apt-cache policy linux-image-rpi-v8` instead, and let the pending kernel be the
+  thing the reboot policy acts on — installing a kernel does not reboot by itself.
+* **Judge the run by `dpkg -C` and `nginx -t`, not by the download log.** The only
+  failure was self-inflicted: a config backup sitting in `sites-enabled/`, which nginx
+  includes with a wildcard (see the PITFALL note in `nginx-sites-enabled-default.conf`).
+  `nginx -t` failed on a duplicate `default_server`, the nginx package stayed
+  half-configured (`dpkg -l` showed `iF`), and the page stopped answering while the
+  fetching phase had looked perfectly healthy. Keep backups in
+  `/root/nginx-conf-backups/`, outside every include glob.
+
 ## Name resolution + privacy
 
 The nodes table shows a display name per node — the **first 8 hex digits of
