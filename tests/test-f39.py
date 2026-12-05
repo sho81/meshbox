@@ -512,10 +512,14 @@ for i in range(3):
                           capture_output=True, text=True)
     check(f"t18 snapshot run {i + 1} exits 0", rc_s.returncode == 0,
           (rc_s.stderr or rc_s.stdout)[:300])
-snaps = sorted(glob.glob(os.path.join(sticks, "boot-*.log")))
+snaps = sorted(f for f in glob.glob(os.path.join(sticks, "boot-*.log"))
+                   if re.match(r"^boot-[0-9a-f]{12}\.log$", os.path.basename(f)))
 check("t18 the previous boot's journal lands on the stick, pruned to KEEP",
       len(snaps) == 2 and "boot died here" in open(snaps[0]).read(),
       str(snaps))
+check("t18 pruning never eats the counter file (glob boot-*.log would match it)",
+      os.path.isfile(os.path.join(sticks, "boot-list.log")),
+      "boot-list.log was pruned away")
 listing = open(os.path.join(sticks, "boot-list.log"), encoding="utf-8").read().splitlines()
 check("t18 every boot gets one counter line on the stick (boot id + snapshot name)",
       len(listing) == 3 and all(re.match(r"^\d{10} boot=\S+ snapshot=boot-\w{12}\.log$",

@@ -6,6 +6,18 @@ engine comments and test file names.
 
 ## 2026-12-05
 
+- Fixed in `boot-journal-snapshot.py`: pruning globbed `boot-*.log`, which also matches
+  `boot-list.log`, the one-line-per-boot counter. Two consequences - `KEEP` counted the
+  counter file as a snapshot (one journal too few), and at a small `KEEP` the counter file
+  was old enough at prune time to be deleted, restarting the boot history silently. This is
+  what turned CI red: the pruning order depends on mtime, and the runner's mtime resolution
+  differs from a workstation's, so the same test picked a different victim. Pruning now
+  matches `boot-<12 hex>.log` only and sorts by `(mtime, name)`, so a filesystem that stores
+  mtime per second cannot make the choice depend on directory order. Verified by a scenario
+  run: after six boots with `KEEP=3` exactly three journals remain, `boot-list.log` keeps all
+  six lines, and forcing equal mtimes keeps the outcome identical. New check in
+  `tests/test-f39.py` (57 checks).
+
 - Fixed a second live finding in the nft artifact: applying it twice left **two copies
   of every rule** in the kernel, because `nft -f` adds objects instead of replacing them
   (install run plus `systemctl restart nftables` on the cache host did exactly that). Not

@@ -23,6 +23,7 @@ free, snapshots pruned to the newest KEEP (default 12, ~a month of boots).
 Env overrides (testing / field tuning): BJS_OUT_DIR, BJS_JOURNALCTL, BJS_KEEP.
 """
 import glob
+import re
 import json
 import os
 import subprocess
@@ -33,6 +34,8 @@ OUT_DIR = os.environ.get("BJS_OUT_DIR", "/var/log/piupsmonitor-logs/boots")
 JOURNALCTL = os.environ.get("BJS_JOURNALCTL", "/usr/bin/journalctl")
 BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
 KEEP = int(os.environ.get("BJS_KEEP", "12"))
+
+SNAP_RE = re.compile(r"^boot-[0-9a-f]{12}\.log$")
 
 
 def log(msg):
@@ -73,9 +76,24 @@ def previous_boot_id():
     return ""
 
 
+def snapshot_files(out_dir):
+    """Only the journal snapshots, never the counter file.
+
+    `boot-*.log` would also match `boot-list.log`, the one-line-per-boot counter.
+    Counting it as a snapshot makes KEEP off by one, and at a small KEEP (the test
+    uses 2) the counter file is old enough at prune time to become the victim -
+    the counter history would then silently restart. Pin the snapshot name
+    instead: boot-<12 hex chars of the boot id>.log.
+    """
+    return [p for p in glob.glob(os.path.join(out_dir, "boot-*.log"))
+            if SNAP_RE.match(os.path.basename(p))]
+
+
 def prune(out_dir):
-    files = sorted(glob.glob(os.path.join(out_dir, "boot-*.log")),
-                   key=os.path.getmtime)
+    # name as tie breaker: some filesystems store mtime only per second, and then
+    # the oldest-file choice must not depend on directory order
+    files = sorted(snapshot_files(out_dir),
+                   key=lambda f: (os.path.getmtime(f), os.path.basename(f)))
     while len(files) > KEEP:
         victim = files.pop(0)
         try:
