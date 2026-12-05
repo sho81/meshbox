@@ -43,7 +43,7 @@ Hamnet host) or a real MAC appears anywhere in the tree — Hamnet *aggregate* p
 All tables are sortable (third click restores device order) and pre-sorted with visible
 sort indicators — the nodes table opens sorted by Last seen (freshest first). Timestamps
 tick live in the browser. The features carry stable internal
-change IDs (F1–F43, F40 unused) which also appear in engine comments and test file
+change IDs (F1–F44, F40 unused) which also appear in engine comments and test file
 names — decoded in [FEATURES.md](FEATURES.md).
 
 One engine file can serve several boxes (F27): an optional `box-config.json`
@@ -59,7 +59,8 @@ mesh-time-sync.py        tiny loopback HTTP service for manual time sync (/setti
 piups-log-relay.py       tails the RAM debug log, writes a compact forensic copy to a USB stick
 tools/                   small helper scripts (meshcli console wrappers, apt update, temps)
 deploy/                  systemd units, nginx snippet, crontab, tmpfiles, logrotate, fstab,
-                         piupsmonitor.conf, node-name map example
+                         piupsmonitor.conf, node-name map example, and the bootable-mirror
+                         script + units for the second USB stick (F44)
 web/index.html           the landing page embedding neighbors.html
 tests/                   dependency-free test suites (synthetic fixtures, no hardware needed)
 requirements.txt         venv top-level pins (meshcore-cli, esptool; engine needs pyserial)
@@ -131,6 +132,9 @@ python3 tests/test-f37.py mesh-neighbors.py
 python3 tests/test-f38.py mesh-neighbors.py
 python3 tests/test-f39.py mesh-neighbors.py
 python3 tests/test-f41.py mesh-neighbors.py
+python3 tests/test-f42.py mesh-neighbors.py
+python3 tests/test-f43.py mesh-neighbors.py
+python3 tests/test-f44.py            # the mirror script needs no engine argument
 ```
 
 All suites run on every push via GitHub Actions (`.github/workflows/test.yml`).

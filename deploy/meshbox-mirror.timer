@@ -1,0 +1,20 @@
+[Unit]
+# F44 — weekly mirror slot. Deliberately late on a Sunday morning: the reboot policy
+# (F37) owns Sun 03:15 UTC with a +/-90 min tolerance band, so a window can run until
+# 04:45 UTC. The mirror starts no earlier than 06:15 UTC, which is 90 min of clear
+# air after the window, and the box does not need to be quiet for the mirror — it
+# only needs the reboot not to interrupt it.
+#
+# Not installed by default: the plan was to run --sync by hand until a few runs are
+# green, then enable. A backup nobody has read is a backup nobody has.
+Description=Weekly bootable mirror of the meshbox
+Wants=meshbox-mirror.service
+
+[Timer]
+OnCalendar=Sun *-*-* 06:15:00 UTC
+RandomizedDelaySec=1800
+Persistent=true
+Unit=meshbox-mirror.service
+
+[Install]
+WantedBy=timers.target

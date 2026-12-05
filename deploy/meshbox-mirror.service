@@ -1,0 +1,30 @@
+[Unit]
+# F44 — the weekly bootable mirror onto the second USB stick (plan: Voll-Spiegel).
+# One-shot on purpose: the run is a couple of rsync passes plus a file-system check,
+# not a service, and it must never be restarted in a loop by systemd — a mirror that
+# fails is reported, not retried until the radio/USB is saturated.
+Description=meshbox bootable mirror to the second USB disk
+Wants=network-online.target
+After=network-online.target
+# F39: while a boot storm has the box in rescue, nothing else should be busy on it
+ConditionPathExists=!/var/lib/meshcore/rescue.lock
+
+[Service]
+Type=oneshot
+# the mirror only ever writes to the target disk; the source is read
+ExecStart=/usr/local/bin/meshbox-mirror.sh --sync
+# the whole run measured on this box (2026-12-05): the first root pass over 5.4 GB /
+# 176k files runs at 0.6-0.8 MB/s effective (rsync metadata on a live system, USB 2.0
+# stick whose raw write rate is 2.2 MB/s) - so plan for hours, not minutes. Generous
+# timeout, because a stuck rsync must not hold the unit open forever.
+TimeoutStartSec=6h
+# USB 2.0 stick + 1 GB RAM box: the mirror must not compete with the serial probe
+# (one cron minute of radio work) or with journald
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+StandardOutput=append:/var/log/meshbox-mirror.log
+StandardError=append:/var/log/meshbox-mirror.log
+
+[Install]
+WantedBy=multi-user.target

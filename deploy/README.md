@@ -140,6 +140,57 @@ this run (2026-12-05, 139 packages) taught:
   fetching phase had looked perfectly healthy. Keep backups in
   `/root/nginx-conf-backups/`, outside every include glob.
 
+## Bootable mirror on the second USB stick (F44)
+
+The box keeps a **partition-accurate, bootable copy of itself** on the second USB
+stick that sits in the same machine, so a dead SD card means „card out, stick in,
+power cycle" instead of a rebuild by hand. Plan: `DK0MAV-Vollspiegel-Backup-Plan-F44.md`
+(NAS). This is the only artifact in the repo that writes to a disk in a running box.
+
+| File in this folder | Goes to | Purpose |
+| --- | --- | --- |
+| `meshbox-mirror.sh` | box:`/usr/local/bin/` | `--check` / `--init --yes` / `--sync` / `--fixup` / `--verify` / `--selftest` |
+| `meshbox-mirror.service` | box:`/etc/systemd/system/` | one-shot unit: `TimeoutStartSec=6h`, `Nice=10`, `IOSchedulingClass=best-effort` + `IOSchedulingPriority=7`, `ConditionPathExists=!/var/lib/meshcore/rescue.lock`, log `append:/var/log/meshbox-mirror.log` |
+| `meshbox-mirror.timer` | box:`/etc/systemd/system/` | `Sun *-*-* 06:15:00 UTC` + `RandomizedDelaySec=1800`, `Persistent=true` — **staged, not enabled yet** |
+
+Nothing here needs installing a package: `rsync`, `e2fsprogs`, `dosfstools`,
+`util-linux` are on the box already. One trap when checking that by hand: a normal
+SSH session's `PATH` does **not** contain `/usr/sbin`, so `blkid`, `mkfs.ext4`,
+`e2fsck`, `sfdisk` look „missing" unless the full path is used — the script calls
+every one of them by absolute path.
+
+```bash
+meshbox-mirror.sh --check            # gates + identity facts, writes nothing
+meshbox-mirror.sh --init --yes       # DESTROYS the stick: fresh fs IDs, table untouched
+meshbox-mirror.sh --sync             # the mirror run (two rsync passes per filesystem)
+```
+
+Two facts that decide the design, both measured on the box:
+
+* **Never let source and target share an ext4 UUID or a FAT volume ID.** The old
+  card-copy on this stick carried both of the running card's IDs, and
+  `/dev/disk/by-uuid/<root uuid>` resolved to the **stick**. `--init` heals that
+  (`mkfs` with fresh IDs, labels `MIRRORBOOT` / `rootfs-mirror`); `--sync` refuses
+  to run while they collide again. `blkid` reports a vfat volume ID as `UUID` —
+  `-s SERIAL` is empty on these sticks, which is what a first version of the gate
+  got wrong.
+* **The target's own boot files must name the target.** `cmdline.txt` uses
+  `root=PARTUUID=<disk signature>-02` and `fstab` uses the same two PARTUUIDs, so
+  every run rewrites both files inside the mirror from `blkid` output, with a
+  read-back check. `--fixup` and `--verify` do exactly those two steps on their
+  own — which also works with the stick in another machine.
+
+The mirror gets **no fstab entry** and stays unmounted by default: a sick stick must
+not slow down or hang the box's own boot. The manifest stays on the source at
+`/var/lib/meshcore/mirror-latest.json` so the engine can read it without mounting
+anything. Cost, measured: the stick writes at 2.2 MB/s on USB 2.0 (`dd`,
+`conv=fdatasync`), and the first real `--sync` moved data at 0.6–0.8 MB/s effective
+(rsync metadata over 176k entries on a live box) — so the first full run is ≈ 3 h and
+even an incremental run has to stat that many files twice. That is why the unit is
+bounded (`TimeoutStartSec=6h`) and deprioritised (`Nice=10`, IO best-effort/7). The suite (`tests/test-f44.py`, 62 checks) drives this real script
+against temp trees; the gate for „the live root is on the target disk" is the one
+that must never be relaxed, not even for `--init`.
+
 ## Name resolution + privacy
 
 The nodes table shows a display name per node — the **first 8 hex digits of

@@ -1,4 +1,4 @@
-# Feature history (F1–F43)
+# Feature history (F1–F44)
 
 F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -889,3 +889,85 @@ left (t1); OS and Package source render as kv tables (t2); Reboot policy and
 Boot guard do too, against a live `boot_guard` state on temp files (t3); the
 header facts table follows the same rule with no exception carved back out
 (t4); `td.num` stays right-aligned (t5).
+
+## F44 · Bootable mirror onto the second USB stick — script + suite live 2026-12-05, timer staged not installed
+
+Plan: `DK0MAV-Vollspiegel-Backup-Plan-F44.md` (NAS), Baustein A. The box used to
+be backed up by hand with „SD Card Copier" — which is **not installed** on this
+system (no desktop packages), so the last copy on the stick came from a card
+reader on another machine, and it was 5 weeks older than the whole F-series.
+Worse: that copy carried the **same ext4 UUID and the same FAT volume ID** as the
+running SD card, so `/dev/disk/by-uuid/<root uuid>` resolved to the *stick*, not
+to the live root. Only the fact that `cmdline.txt` and `fstab` address partitions
+by PARTUUID kept the box from ever mounting the wrong one. `--init` re-creates
+both file systems with fresh IDs and distinct labels (`MIRRORBOOT`,
+`rootfs-mirror`); `--sync` then refuses to run while the IDs collide again.
+
+**Why this shape (all measured on the box, not assumed):** the Pi boot ROM reads
+FAT only, so the first-stage chain (`bootcode.bin`, `start*.elf`, every DTB,
+`config.txt`, `cmdline.txt`, `kernel8.img`, `initramfs8`) must stay on a vfat
+partition — p1 cannot be merged into p2. The root needs owner/mode, symlinks,
+hard links, xattrs and a journal, which FAT cannot express — so p2 is Ext4 and
+the copy is a file copy, not a raw `dd`. Raw `dd` would also re-install the
+*source's* 7.0 GB partition table onto a 13.9 GB target and copy a live,
+mid-write filesystem. The msdos disk signature plus partition number **is** the
+boot contract (`PARTUUID = <signature>-<number>`), which is why the script
+rewrites the target's `cmdline.txt` (`root=PARTUUID=…-02`) and the target's
+`fstab` after every run, from IDs read back out of `blkid`, with a read-back
+check. Swap needs no partition (`Mechanism=zram`).
+
+**Modes** — all idempotent, all safe to interrupt, the source is only ever read:
+`--check` (gates + identity facts, writes nothing), `--init --yes` (destroy:
+`wipefs` + `mkfs.fat` + `mkfs.ext4`, partition table untouched), `--sync` (the
+mirror run), `--fixup` (re-target the two boot files inside the mounted trees),
+`--verify` (prove the boot chain inside the mounted trees — both also useful with
+the stick in another machine), `--selftest` (print the override surface).
+
+**Gates** (each one is a check in the suite): target disk exists and has the
+two-partition layout; the **live root is not on the target disk**; `sdb2` is
+bigger than the used source space plus 1 GB headroom; the target is not mounted;
+source and target share **neither** an ext4 UUID **nor** a FAT volume ID — this is
+the state `--init` exists to heal, so only `--init` may enter it; no run while the
+F39 rescue lock exists, while `apt`/`dpkg` is busy, or while uptime < 10 min;
+`flock` against overlapping runs; partitions are addressed as
+`/dev/<name>` only, **never** by UUID and **never** a whole disk device; **no
+fstab entry** for the target, because a sick stick must not slow or hang the
+box's own boot; no `shutdown`/`poweroff`/`halt` anywhere (F37 policy — the
+`test-f37` scan covers this file too).
+
+**Copy semantics:** `rsync -aHAXx --delete`, **two passes per filesystem** (the
+second closes the change window), `-x` never crosses a filesystem so `/proc`,
+`/sys`, `/dev`, `/run` and the separately mounted log stick are excluded by
+definition; `/lost+found` and the mirror's own record directory are excluded.
+`rsync` return codes are captured per pass and tolerates 24 (files that vanished
+while copying — normal on a live system). Afterwards `dpkg` database dumps are
+copied **into the mirror**, then the boot files are re-targeted, the boot chain
+is verified, both partitions are unmounted and checked read-only (`e2fsck -f -n`,
+`fsck.fat -n`). The manifest stays on the **source** at
+`/var/lib/meshcore/mirror-latest.json` (durations, rsync and fsck return codes,
+target PARTUUIDs, engine md5, package count) so the engine can show it without
+mounting anything. The mirror also carries a reconstruction record (block layout,
+IDs, how to rebuild it) at `/var/backups/meshbox-mirror/`.
+
+**Measured cost:** the stick hangs on USB 2.0 and writes at **2.2 MB/s**
+(`dd … conv=fdatasync`, read-back 29.3 MB/s) — the plan's „4–8 min per full pass"
+was off by an order of magnitude. And raw write rate is not the limit either: the
+first real `--sync` copied at **0.6–0.8 MB/s effective** (rsync walks and creates
+176 600 entries on a live 1 GB box), so the first full run is **≈ 3 h**, and even an
+incremental weekly run has to stat that many files twice. Hence `TimeoutStartSec=6h`,
+`Nice=10` and `IOSchedulingClass=best-effort` + `IOSchedulingPriority=7` in the staged
+unit: the dashboard's cron minute must not be starved of the disk. `Persistent=true`
+catches up a missed run after downtime.
+
+**Not covered by the mirror:** the piupsmonitor log stick (a third stick, mounted
+separately), and anything in RAM. It is also only as fresh as its last run. The
+„boot without the SD" drill (plan Baustein C) has **not** run — the USB boot bit
+is set (OTP 28 = `14ea61d8`, bit 28) and the SD keeps priority while present, so
+the mirror cannot break a normal boot, but the restore path itself is untested.
+
+**Tests**: `tests/test-f44.py` — 62 checks, and it drives the **real script**
+through `MESHBOX_MIRROR_*` overrides (temp trees, fake `blkid`/`mount`/`rsync`
+shims) rather than a model of it. CI runs it as its own step. The first real run
+on the box and the numbers it produced are in the ops book, § 4.10 and the
+change history there.
+

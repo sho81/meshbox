@@ -6,6 +6,25 @@ engine comments and test file names.
 
 ## 2026-12-05
 
+- F44 is new: **a bootable mirror of the box onto the second USB stick**
+  (`deploy/meshbox-mirror.sh`, `.service`, `.timer`, suite `tests/test-f44.py`
+  with 62 checks, own CI step). The old backup of this box was „SD Card Copier",
+  which is not even installed — the copy on the stick came from a card reader on
+  another machine and was five weeks behind. Two findings from measuring before
+  the first run: that copy carried the **same ext4 UUID as the running SD card**
+  *and* the same FAT volume ID, so `/dev/disk/by-uuid/<root uuid>` resolved to the
+  **stick**, not to the live root (only PARTUUID addressing in `cmdline.txt`/`fstab`
+  kept the box off it); and `blkid` reports a vfat volume ID as `UUID` —
+  `-s SERIAL` is empty there, so the first version of the collision gate never
+  fired. `--init --yes` re-creates both target file systems with fresh IDs and
+  distinct labels and leaves the partition table (and both PARTUUIDs) alone.
+  The plan's time budget was wrong by an order of magnitude: `dd … conv=fdatasync`
+  on that stick measures **2.2 MB/s** (read 29.3 MB/s, USB 2.0), and the first real
+  `--sync` moved data at 0.6–0.8 MB/s effective — over 5.4 GB / 176 600 files that is
+  **hours, not the „4–8 min"** the plan assumed. Hence the bounded
+  (`TimeoutStartSec=6h`), deprioritised unit. The timer is staged but **not enabled**: a
+  few green manual runs first. Docs: ops book § 4.10 (new), § 4.6 corrected as a
+  historical note.
 - Fixed in `boot-journal-snapshot.py`: pruning globbed `boot-*.log`, which also matches
   `boot-list.log`, the one-line-per-boot counter. Two consequences - `KEEP` counted the
   counter file as a snapshot (one journal too few), and at a small `KEEP` the counter file

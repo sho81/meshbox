@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""F44 regression suite — bootable mirror of the box onto the second USB stick.
+
+Plan: DK0MAV-Vollspiegel-Backup-Plan-F44.md, Baustein A. The mirror is the only
+artifact in this repository that writes to a disk in a running box, so the suite
+does not test a model of the script: it sources the real script and calls its real
+functions, then runs its real rewrite code against temp trees.
+
+  t1   artifacts exist: script, service, timer
+  t2   SPDX header on every new file
+  t3   gate: the live root on the target disk is refused (mirroring onto itself)
+  t4   gate: target and source sharing a filesystem UUID is refused
+  t5   gate: target and source sharing a FAT volume ID is refused
+  t6   gate: a target partition of the wrong filesystem type is refused
+  t7   gate: a target smaller than source+headroom is refused
+  t8   gate: rescue lock (F39 boot storm) is refused
+  t9   gate: fresh boot / ongoing reboot (uptime) is refused
+  t10  gate: an already mounted target is refused
+  t11  gate: the known-good box state passes every gate
+  t12  PARTUUID sanity: only the msdos <8 hex>-<n> form may enter boot files
+  t13  fixup: cmdline.txt root= token is retargeted, everything else untouched
+  t14  fixup: both PARTUUID lines of fstab are retargeted by their fs type
+  t15  fixup: a UUID-based fstab line (the USB log stick) stays untouched
+  t16  fixup: idempotent — a second run leaves the same bytes
+  t17  fixup: a cmdline it does not understand is refused, not guessed
+  t18  fixup: a PARTUUID line with an unknown fs type is refused
+  t19  fixup: unusable target PARTUUIDs are refused
+  t20  verify: a complete boot chain passes
+  t21  verify: a missing kernel / wrong cmdline / wrong fstab fails
+  t22  two rsync passes per filesystem, and the record dir is excluded
+  t23  fsck runs read-only (-n) on unmounted partitions
+  t24  manifest: valid JSON, schema keys, ok flag, fsck return codes
+  t25  manifest: names the target PARTUUIDs and the source engine hash
+  t26  a lock guards the run (no two mirrors at once)
+  t27  the script never addresses a whole disk for writing, never mounts by UUID
+  t28  no shutdown/poweroff/halt anywhere (F37 policy applies to the mirror too)
+  t29  the timer slot is after the F37 window (Sun, late enough for its tolerance)
+  t30  the service is one-shot, bounded, and skips during a rescue storm
+  t31  the mirror gets no fstab entry (a sick target must not hang the box's boot)
+  t32  --selftest lists the override surface this suite depends on
+  t33  an unknown flag is a usage error (rc 2), and sourcing does nothing
+  t34  CI runs this suite
+  t35  no site addressing in the new artifacts (public repo, F41 t24 rule)
+  t36  --init may enter the cloned-ID state that --sync refuses, but never the
+       'live root is on the target disk' state
+  t37  the mirror carries its own reconstruction record (README, block layout, IDs)
+"""
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PASS = []
+
+
+def check(name, cond, info=""):
+    if cond:
+        PASS.append(name)
+        print(f"PASS {name}")
+    else:
+        print(f"FAIL {name} {info}")
+        sys.exit(1)
+
+
+def _find(name):
+    for cand in (os.path.join(HERE, name), os.path.join(os.path.dirname(HERE), name)):
+        if os.path.isfile(cand):
+            return cand
+    raise SystemExit(f"{name} not found next to this suite")
+
+
+ROOT = os.path.dirname(HERE)
+DEPLOY = os.path.join(ROOT, "deploy")
+if not os.path.isdir(DEPLOY):
+    DEPLOY = os.path.dirname(_find(os.path.join("deploy", "meshbox-mirror.sh")))
+
+SCRIPT = os.path.join(DEPLOY, "meshbox-mirror.sh")
+SERVICE = os.path.join(DEPLOY, "meshbox-mirror.service")
+TIMER = os.path.join(DEPLOY, "meshbox-mirror.timer")
+FSTAB = os.path.join(DEPLOY, "etc-fstab")
+check("t1 the three F44 artifacts exist",
+      all(os.path.isfile(p) for p in (SCRIPT, SERVICE, TIMER)),
+      str([SCRIPT, SERVICE, TIMER]))
+
+
+def text_of(path):
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+SCRIPT_TXT = text_of(SCRIPT)
+SERVICE_TXT = text_of(SERVICE)
+TIMER_TXT = text_of(TIMER)
+
+def head_lines(text, n=5):
+    return "\n".join(text.splitlines()[:n])
+
+
+check("t2 the script carries the SPDX header, the unit files name their feature",
+      "SPDX-License-Identifier: MIT" in SCRIPT_TXT
+      and "F44" in head_lines(SERVICE_TXT) and "F44" in head_lines(TIMER_TXT),
+      SCRIPT_TXT[:80])
+
+
+def code_only(text):
+    """Full-line comments dropped: comments are exactly where the script explains
+    what it deliberately does NOT do (e.g. 'no dd of=/dev/...')."""
+    return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+
+
+SCRIPT_CODE = code_only(SCRIPT_TXT)
+
+# ---------------------------------------------------------- sourcing the real script
+# The script returns early when it is sourced, so the gate function below is the one
+# that runs on the box, not a copy of it.
+def bash(src, env_extra=None):
+    env = dict(os.environ)
+    env.update(env_extra or {})
+    return subprocess.run(["bash", "-c", src], capture_output=True, text=True, env=env)
+
+
+r = bash(f'set -u; source "{SCRIPT}"; type -t evaluate_gates; type -t fixup; '
+         f'type -t do_sync; echo "MODE=$MODE"')
+check("t33 sourcing the script defines the functions and performs no action",
+      r.stdout.split() == ["function", "function", "function", "MODE=sync"],
+      r.stdout + r.stderr)
+
+
+def gates(*args):
+    """Call the real gate function with the real argument order."""
+    arglist = " ".join('"%s"' % a for a in args)
+    r = bash(f'set -u; source "{SCRIPT}"; SRC_ROOT_DEV=/dev/mmcblk0p2 '
+             f'SRC_BOOT_DEV=/dev/mmcblk0p1 DST_ROOT_DEV=/dev/sdb2 DST_BOOT_DEV=/dev/sdb1 '
+             f'DST_DISK=/dev/sdb; evaluate_gates {arglist}')
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+GOOD = ["/dev/mmcblk0p2", "sdb", "mmcblk0", "14955315200", "5741481984",
+        "deadbeef-1111-2222-3333-444444444444", "11111111-aaaa-bbbb-cccc-dddddddddddd",
+        "F587071F", "11223344", "vfat", "ext4", "no", "3600", ""]
+rc, out = gates(*GOOD)
+check("t11 the known-good box state passes every gate", rc == 0, out)
+
+same = list(GOOD)
+same[2] = "sdb"                                    # live root's disk == target disk
+rc, out = gates(*same)
+check("t3 the live root on the target disk is refused",
+      rc != 0 and "refusing to mirror onto itself" in out, out)
+
+same = list(GOOD)
+same[6] = same[5]                                  # target ext4 UUID == source
+rc, out = gates(*same)
+check("t4 a target sharing the source's filesystem UUID is refused",
+      rc != 0 and "share the UUID" in out, out)
+
+same = list(GOOD)
+same[6] = ""                                       # no UUID at all (foreign filesystem)
+rc, out = gates(*same)
+check("t4 an unrecognised target filesystem is refused as well",
+      rc != 0 and "share the UUID" in out, out)
+
+same = list(GOOD)
+same[8] = same[7]                                  # target FAT serial == source
+rc, out = gates(*same)
+check("t5 a target sharing the source's boot volume ID is refused",
+      rc != 0 and "share the boot volume ID" in out, out)
+
+same = list(GOOD)
+same[10] = "ext4"                                  # p2 is not ext4
+same[9] = "ext4"                                   # p1 is not vfat either
+rc, out = gates(*same)
+check("t6 a target partition of the wrong filesystem type is refused",
+      rc != 0 and "not vfat" in out, out)
+
+same = list(GOOD)
+same[3] = "6000000000"                             # 6 GB target, 5.7 GB used + 1 GB headroom
+rc, out = gates(*same)
+check("t7 a target too small for source+headroom is refused",
+      rc != 0 and "cannot hold" in out, out)
+
+same = list(GOOD)
+same[11] = "yes"                                   # rescue.lock present
+rc, out = gates(*same)
+check("t8 a rescue lock (F39 boot storm) stops the mirror",
+      rc != 0 and "rescue lock" in out, out)
+
+same = list(GOOD)
+same[12] = "30"                                    # box just booted / is rebooting
+rc, out = gates(*same)
+check("t9 a box that just booted or is rebooting is left alone",
+      rc != 0 and "uptime" in out, out)
+
+same = list(GOOD)
+same[13] = "/mnt/mirror-root"                      # stale mount from an interrupted run
+rc, out = gates(*same)
+check("t10 an already mounted target is refused (no writing through a foreign mount)",
+      rc != 0 and "unmount it first" in out, out)
+
+# ------------------------------------------------------------------ PARTUUID sanity
+r = bash(f'set -u; source "{SCRIPT}"; '
+         f'for v in 12ab34cd-02 9a8b7c6d-1 12AB34CD-12 "12ab34cd-0" "g2ab34cd-02" '
+         f'"12ab34cd-02-x" "" "9a8b7c6d-02-extended"; do puuid_ok "$v" && echo "OK $v"; done')
+ok = r.stdout.split()
+check("t12 only the msdos PARTUUID form may enter boot files",
+      ok == ["OK", "12ab34cd-02", "OK", "9a8b7c6d-1", "OK", "12AB34CD-12",
+             "OK", "12ab34cd-0"], r.stdout + r.stderr)
+
+# --------------------------------------------------------------- init vs sync gates
+# The mirror that exists on this box today was cloned with a card reader and carries
+# the source's UUID and FAT serial. --sync must refuse exactly that state, and --init
+# must be able to enter it, otherwise the tool cannot fix the problem it exists for.
+COLLIDED = list(GOOD)
+COLLIDED[6] = COLLIDED[5]
+COLLIDED[8] = COLLIDED[7]
+rc_sync, out_sync = gates(*COLLIDED)
+r = bash(f'set -u; source "{SCRIPT}"; SRC_ROOT_DEV=/dev/mmcblk0p2 SRC_BOOT_DEV=/dev/mmcblk0p1 '
+         f'DST_ROOT_DEV=/dev/sdb2 DST_BOOT_DEV=/dev/sdb1 DST_DISK=/dev/sdb; '
+         f'evaluate_gates {" ".join(chr(34) + a + chr(34) for a in COLLIDED)} "init"')
+check("t36 a cloned target sharing the source's IDs blocks --sync but not --init",
+      rc_sync != 0 and r.returncode == 0, out_sync + " | " + r.stdout + r.stderr)
+
+danger = list(COLLIDED)
+danger[2] = "sdb"                                  # live root on the target disk
+r = bash(f'set -u; source "{SCRIPT}"; SRC_ROOT_DEV=/dev/mmcblk0p2 SRC_BOOT_DEV=/dev/mmcblk0p1 '
+         f'DST_ROOT_DEV=/dev/sdb2 DST_BOOT_DEV=/dev/sdb1 DST_DISK=/dev/sdb; '
+         f'evaluate_gates {" ".join(chr(34) + a + chr(34) for a in danger)} "init"')
+check("t36 --init relaxes only the identity gates — never the 'own root' gate",
+      r.returncode != 0 and "refusing to mirror onto itself" in (r.stdout + r.stderr),
+      r.stdout + r.stderr)
+
+r = bash(f'set -u; source "{SCRIPT}"; DST_DISK=/dev/sdb DST_BOOT_DEV=/dev/sdb1 '
+         f'DST_ROOT_DEV=/dev/sdb2; run_gates init; echo rc=$?')
+check("t36 --init refuses a disk that is absent or has no two-partition layout",
+      "rc=1" in r.stdout
+      and ("two-partition layout" in (r.stdout + r.stderr)
+           or "not a block device" in (r.stdout + r.stderr)),
+      r.stdout + r.stderr)
+
+# ---------------------------------------------------------------- fixup against trees
+TD = tempfile.mkdtemp(prefix="f44-")
+BOOT = os.path.join(TD, "boot")
+ROOT_M = os.path.join(TD, "root")
+os.makedirs(BOOT)
+os.makedirs(os.path.join(ROOT_M, "etc"))
+os.makedirs(os.path.join(ROOT_M, "usr", "local", "bin"))
+
+SRC_CMDLINE = ("console=serial0,115200 console=tty1 root=PARTUUID=9a8b7c6d-02 "
+               "rootfstype=ext4 fsck.repair=yes rootwait ds=nocloud;i=rpi-imager-1776003431980 "
+               "cfg80211.ieee80211_regdom=DE\n")
+SRC_FSTAB = (
+    "proc\t\t\t/proc\t\t\tproc\tdefaults\t\t  0       0\n"
+    "PARTUUID=9a8b7c6d-01  /boot/firmware  vfat    defaults          0       2\n"
+    "PARTUUID=9a8b7c6d-02  /               ext4    defaults,noatime  0       1\n"
+    "UUID=deadbeef-1234-5678-9abc  /var/log/piupsmonitor-logs  ext4  "
+    "noatime,data=ordered,nofail  0 0\n"
+    "tmpfs\t/tmp\ttmpfs\tnodev,nosuid,size=10M\t0 0\n")
+
+with open(os.path.join(BOOT, "cmdline.txt"), "w") as f:
+    f.write(SRC_CMDLINE)
+with open(os.path.join(ROOT_M, "etc", "fstab"), "w") as f:
+    f.write(SRC_FSTAB)
+for name in ("bootcode.bin", "config.txt", "start.elf", "start_x.elf", "kernel8.img",
+             "initramfs8", "bcm2710-rpi-3-b-plus.dtb"):
+    open(os.path.join(BOOT, name), "w").close()
+open(os.path.join(ROOT_M, "etc", "machine-id"), "w").close()
+open(os.path.join(ROOT_M, "usr", "local", "bin", "mesh-neighbors.py"), "w").close()
+
+ENV = {"MESHBOX_MIRROR_BOOT_MNT": BOOT, "MESHBOX_MIRROR_ROOT_MNT": ROOT_M,
+       "MESHBOX_MIRROR_BOOT_PARTUUID": "12ab34cd-01",
+       "MESHBOX_MIRROR_ROOT_PARTUUID": "12ab34cd-02"}
+
+
+def run_mode(mode, env_extra=None):
+    env = dict(ENV)
+    env.update(env_extra or {})
+    return bash(f'set -u; source "{SCRIPT}"; {mode}', env)
+
+
+r = run_mode('MODE=fixup; collect_facts; fixup')
+check("t13 fixup rewrites the root= token in cmdline.txt",
+      r.returncode == 0
+      and open(os.path.join(BOOT, "cmdline.txt")).read()
+      == SRC_CMDLINE.replace("root=PARTUUID=9a8b7c6d-02", "root=PARTUUID=12ab34cd-02"),
+      r.stdout + r.stderr)
+
+cmd_after = open(os.path.join(BOOT, "cmdline.txt")).read()
+check("t13 fixup leaves the rest of cmdline.txt byte-identical",
+      cmd_after.replace("root=PARTUUID=12ab34cd-02", "X")
+      == SRC_CMDLINE.replace("root=PARTUUID=9a8b7c6d-02", "X"), repr(cmd_after))
+
+fstab_after = open(os.path.join(ROOT_M, "etc", "fstab")).read()
+check("t14 fixup retargets the boot line to the target's -01 and the root line to -02",
+      "PARTUUID=12ab34cd-01  /boot/firmware  vfat" in fstab_after
+      and "PARTUUID=12ab34cd-02  /               ext4" in fstab_after,
+      repr(fstab_after))
+check("t14 fixup keeps the mount options and fs_passno of both lines",
+      "PARTUUID=12ab34cd-02  /               ext4    defaults,noatime  0       1"
+      in fstab_after, repr(fstab_after))
+check("t15 fixup does not touch a UUID-based line (the USB log stick stays the stick)",
+      "UUID=deadbeef-1234-5678-9abc  /var/log/piupsmonitor-logs" in fstab_after
+      and "tmpfs" in fstab_after and "proc" in fstab_after, repr(fstab_after))
+
+before = (hashlib.md5(open(os.path.join(BOOT, "cmdline.txt"), "rb").read()).hexdigest(),
+          hashlib.md5(open(os.path.join(ROOT_M, "etc", "fstab"), "rb").read()).hexdigest())
+r = run_mode('MODE=fixup; collect_facts; fixup')
+after = (hashlib.md5(open(os.path.join(BOOT, "cmdline.txt"), "rb").read()).hexdigest(),
+         hashlib.md5(open(os.path.join(ROOT_M, "etc", "fstab"), "rb").read()).hexdigest())
+check("t16 fixup is idempotent — a weekly run rewrites the same bytes",
+      r.returncode == 0 and before == after, f"{before} vs {after}")
+
+bad_boot = os.path.join(TD, "badboot")
+os.makedirs(bad_boot)
+with open(os.path.join(bad_boot, "cmdline.txt"), "w") as f:
+    f.write("console=tty1 root=/dev/mmcblk0p2 rootwait\n")
+r = run_mode('MODE=fixup; collect_facts; fixup',
+             {"MESHBOX_MIRROR_BOOT_MNT": bad_boot})
+check("t17 a cmdline layout it does not understand is refused, not guessed",
+      r.returncode != 0 and "no root=PARTUUID= token" in r.stderr, r.stdout + r.stderr)
+
+bad_root = os.path.join(TD, "badroot")
+os.makedirs(os.path.join(bad_root, "etc"))
+with open(os.path.join(bad_root, "etc", "fstab"), "w") as f:
+    f.write("PARTUUID=9a8b7c6d-01  /boot  btrfs  defaults  0 0\n"
+            "PARTUUID=9a8b7c6d-02  /      ext4   defaults  0 1\n")
+r = run_mode('MODE=fixup; collect_facts; fixup', {"MESHBOX_MIRROR_ROOT_MNT": bad_root})
+check("t18 a PARTUUID line of an unexpected filesystem type is refused",
+      r.returncode != 0 and "file system type" in r.stderr, r.stdout + r.stderr)
+
+r = run_mode('MODE=fixup; collect_facts; fixup',
+             {"MESHBOX_MIRROR_ROOT_PARTUUID": "/dev/mmcblk0p2"})
+check("t19 an unusable target PARTUUID never reaches a boot file",
+      r.returncode != 0 and "unusable" in (r.stdout + r.stderr), r.stdout + r.stderr)
+
+# ---------------------------------------------------------------------- verify mode
+r = run_mode('MODE=verify; collect_facts; verify_chain')
+check("t20 a complete boot chain passes the proof", r.returncode == 0, r.stdout + r.stderr)
+
+os.remove(os.path.join(BOOT, "kernel8.img"))
+r = run_mode('MODE=verify; collect_facts; verify_chain')
+check("t21 a missing kernel in the mirror is reported",
+      r.returncode != 0 and "kernel8.img" in r.stderr, r.stdout + r.stderr)
+open(os.path.join(BOOT, "kernel8.img"), "w").close()
+
+with open(os.path.join(BOOT, "cmdline.txt"), "w") as f:
+    f.write(SRC_CMDLINE)                     # source token again -> not bootable
+r = run_mode('MODE=verify; collect_facts; verify_chain')
+check("t21 a cmdline that still names the source root fails the proof",
+      r.returncode != 0 and "does not name" in r.stderr, r.stdout + r.stderr)
+run_mode('MODE=fixup; collect_facts; fixup')
+
+with open(os.path.join(ROOT_M, "etc", "fstab"), "w") as f:
+    f.write(SRC_FSTAB)                       # source PARTUUIDs again
+r = run_mode('MODE=verify; collect_facts; verify_chain')
+check("t21 an fstab that still mounts the source root fails the proof",
+      r.returncode != 0 and "fstab" in r.stderr, r.stdout + r.stderr)
+
+# ----------------------------------------------------------------- copy semantics
+check("t22 four rsync passes: each filesystem is copied twice, the second pass is quiet",
+      len(re.findall(r"\brsync_pass (boot|root)[12] ", SCRIPT_CODE)) == 4,
+      str(re.findall(r"rsync_pass \S+", SCRIPT_CODE)))
+check("t22 the package record inside the mirror is excluded, so it survives a re-run",
+      SCRIPT_CODE.count('--exclude="/$RECORD_REL/"') == 2, "")
+check("t22 lost+found is never copied between filesystems",
+      SCRIPT_CODE.count("--exclude=/lost+found") == 4, "")
+check("t22 a live source losing files mid-scan (rsync rc 24) is a warning, not a failure",
+      "rc != 0 && rc != 24" in SCRIPT_CODE and "RSYNC_FAILED=1" in SCRIPT_CODE, "")
+
+check("t23 fsck runs read-only: -n on both partitions, no write mode anywhere",
+      '-f -n "$DST_ROOT_DEV"' in SCRIPT_CODE and 'FSCK_FAT" -n "$DST_BOOT_DEV"' in SCRIPT_CODE
+      and not re.search(r"e2fsck[^\n]*(-y|-a|-p)\b", SCRIPT_CODE), "")
+
+STATE = os.path.join(TD, "mirror-latest.json")
+r = bash(f'set -u; source "{SCRIPT}"; STATE="{STATE}"; '
+         f'export DST_DISK=/dev/sdb DST_BOOT_DEV=/dev/sdb1 DST_ROOT_DEV=/dev/sdb2 '
+         f'DST_BOOT_PUUID=12ab34cd-01 DST_ROOT_PUUID=12ab34cd-02 '
+         f'DST_ROOT_UUID=11111111-aaaa-bbbb-cccc-dddddddddddd DST_ROOT_SIZE=14955315200 '
+         f'SRC_USED=5741481984 SRC_ROOT_UUID=deadbeef-1111-2222-3333-444444444444 '
+         f'ENGINE="{os.path.join(ROOT_M, "usr", "local", "bin", "mesh-neighbors.py")}" '
+         f'BOX_CONFIG=/nonexistent RECORD_REL=var/backups/meshbox-mirror '
+         f'FSCK_ROOT_RC=0 FSCK_BOOT_RC=0 FSCK_OK=1 MIRROR_DURATIONS=\'{{"root1":312}}\' '
+         f'RSYNC_RCS=" boot1=0 root1=0 boot2=0 root2=24" RSYNC_FAILED=0 '
+         f'PKG_COUNT=611; write_manifest 1 "test run"')
+doc = {}
+try:
+    doc = json.load(open(STATE, encoding="utf-8"))
+except Exception as exc:                                    # noqa: BLE001
+    check("t24 the manifest is valid JSON", False, f"{exc} :: {r.stdout}{r.stderr}")
+check("t24 the manifest is valid JSON with the agreed schema keys",
+      set(doc) >= {"schema", "epoch", "utc", "ok", "durations_s", "target", "fsck",
+                   "rsync", "source", "record_dir"}, json.dumps(sorted(doc)))
+check("t24 the manifest keeps the per-pass rsync return codes, so rc 24 stays visible",
+      doc.get("rsync", {}).get("passes") == ["boot1=0", "root1=0", "boot2=0", "root2=24"]
+      and doc["rsync"]["ok"] is True, json.dumps(doc.get("rsync")))
+check("t24 the manifest carries the fsck verdict, which is the proof of a closed filesystem",
+      doc.get("fsck", {}).get("ok") is True and doc.get("ok") is True
+      and doc["fsck"]["root_rc"] == 0, json.dumps(doc.get("fsck")))
+check("t25 the manifest names the target PARTUUIDs it made bootable",
+      doc.get("target", {}).get("root_partuuid") == "12ab34cd-02"
+      and doc["target"]["boot_partuuid"] == "12ab34cd-01", json.dumps(doc.get("target")))
+check("t25 the manifest identifies what was copied (engine hash, package count, kernel)",
+      doc.get("source", {}).get("packages_installed") == 611
+      and doc["source"].get("engine_md5") is not None
+      and doc["source"].get("kernel") == os.uname().release, json.dumps(doc.get("source")))
+check("t25 the manifest records the durations, so '4-8 minutes' stays an assumption, not a claim",
+      doc.get("durations_s", {}).get("root1") == 312, json.dumps(doc.get("durations_s")))
+
+check("t26 a lock file guards the run (a timer plus a hand run must not overlap)",
+      "flock -n 9" in SCRIPT_CODE and "/var/lock/meshbox-mirror.lock" in SCRIPT_CODE, "")
+
+# ------------------------------------------------------------- what the script must not do
+check("t27 no write to a whole disk device (dd/mkfs/wipefs only ever see partitions)",
+      "of=/dev/" not in SCRIPT_CODE
+      and not re.search(r"(mkfs|wipefs|e2fsck|fsck\.fat)[^\n]*\"\$DST_DISK\"", SCRIPT_CODE),
+      "")
+check("t27 nothing is ever mounted by UUID or by-uuid path (that is how the two media collide)",
+      "by-uuid" not in SCRIPT_CODE and not re.search(r"mount\s+-U\b", SCRIPT_CODE)
+      and 'mount "$DST' in SCRIPT_CODE, "")
+check("t27 no partition-table rewrite in the sync path (the PARTUUIDs must stay stable)",
+      "sfdisk" not in SCRIPT_CODE and "parted" not in SCRIPT_CODE
+      and "fdisk" not in SCRIPT_CODE, "")
+
+FORBIDDEN = ("poweroff", "halt", "shutdown")
+offenders = []
+for label, txt in (("meshbox-mirror.sh", SCRIPT_CODE),
+                   ("meshbox-mirror.service", code_only(SERVICE_TXT)),
+                   ("meshbox-mirror.timer", code_only(TIMER_TXT))):
+    for n, line in enumerate(txt.splitlines(), 1):
+        for w in FORBIDDEN:
+            if re.search(r"\b%s\b" % w, line):
+                offenders.append(f"{label}:{n}: {w}")
+check("t28 the mirror obeys the F37 never-shutdown rule too",
+      not offenders, " | ".join(offenders))
+
+# ------------------------------------------------------------------- unit artefacts
+cal = re.findall(r"OnCalendar=(.+)", TIMER_TXT)
+check("t29 the timer runs on a Sunday, like the F37 window it must not collide with",
+      len(cal) == 1 and cal[0].strip().startswith("Sun *-*-*"), json.dumps(cal))
+m = re.search(r"Sun \*-\*-\* (\d\d):(\d\d)", cal[0] if cal else "")
+check("t29 the mirror slot is late enough to clear the F37 window plus its 90 min tolerance",
+      m is not None and int(m.group(1)) * 60 + int(m.group(2)) >= 5 * 60,
+      json.dumps(cal))
+check("t29 the run is spread over the morning instead of a fixed minute",
+      "RandomizedDelaySec=" in TIMER_TXT, "")
+check("t29 a missed slot is caught up (the box may have been rebooting)",
+      "Persistent=true" in TIMER_TXT, "")
+check("t30 the service is one-shot and bounded, not a looping worker",
+      "Type=oneshot" in SERVICE_TXT and "TimeoutStartSec=" in SERVICE_TXT, "")
+check("t30 the mirror stands aside while a boot storm has the box in rescue",
+      "ConditionPathExists=!/var/lib/meshcore/rescue.lock" in SERVICE_TXT, "")
+check("t30 the service runs the installed script, not a copy in the repo",
+      re.search(r"ExecStart=/usr/local/bin/meshbox-mirror\.sh --sync", SERVICE_TXT) is not None,
+      SERVICE_TXT)
+check("t30 the run is de-prioritised so the serial probe keeps its minute of radio",
+      "Nice=" in SERVICE_TXT and "IOSchedulingClass=" in SERVICE_TXT, "")
+
+fstab_txt = text_of(FSTAB)
+check("t31 the mirror gets no fstab entry — a sick target may not hang the box's own boot",
+      fstab_txt and not re.search(r"/dev/sdb2|\s/mnt/mirror", fstab_txt),
+      fstab_txt[:200])
+
+# ----------------------------------------------------------------------- mode dispatch
+r = bash(f'bash "{SCRIPT}" --nonsense; echo rc=$?')
+check("t33 an unknown flag is a usage error, not a silent default",
+      "rc=2" in r.stdout and "usage" in (r.stdout + r.stderr), r.stdout + r.stderr)
+
+r = bash(f'bash "{SCRIPT}" --selftest; echo rc=$?')
+check("t32 --selftest lists the override surface this suite drives",
+      "rc=0" in r.stdout
+      and all(k in r.stdout for k in ("MESHBOX_MIRROR_DST_ROOT", "MESHBOX_MIRROR_STATE",
+                                      "MESHBOX_MIRROR_HEADROOM_MB",
+                                      "MESHBOX_MIRROR_BOOT_PARTUUID")),
+      r.stdout[:400])
+
+wf = text_of(os.path.join(ROOT, ".github", "workflows", "test.yml"))
+check("t34 CI runs this suite", "test-f44.py" in wf, "")
+
+# ------------------------------------------------------------------- privacy (public repo)
+suspect = re.compile(r"\b(192\.168\.|10\.\d|172\.(1[6-9]|2\d|3[01])\.|44\.\d+\.\d+\.\d+)\b")
+new_files = [SCRIPT, SERVICE, TIMER, os.path.join(HERE, "test-f44.py")]
+bad = []
+for p in new_files:
+    for n, line in enumerate(text_of(p).splitlines(), 1):
+        for hit in suspect.findall(line):
+            bad.append(f"{os.path.basename(p)}:{n}: {hit}")
+        for mac in re.findall(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", line):
+            if not mac.lower().startswith("02:"):
+                bad.append(f"{os.path.basename(p)}:{n}: MAC {mac}")
+check("t35 no site addressing in the F44 artifacts (the repo is public)",
+      not bad, " | ".join(bad[:6]))
+
+# ------------------------------------------------------- the record inside the mirror
+r = bash(f'set -u; source "{SCRIPT}"; '
+         f'MNT_ROOT="{ROOT_M}"; RECORD_REL=var/backups/meshbox-mirror; '
+         f'ENGINE="{os.path.join(ROOT_M, "usr", "local", "bin", "mesh-neighbors.py")}"; '
+         f'BOX_CONFIG=/nonexistent SRC_ROOT_DEV=/dev/mmcblk0p2 SRC_BOOT_DEV=/dev/mmcblk0p1 '
+         f'DST_ROOT_DEV=/dev/sdb2 DST_BOOT_DEV=/dev/sdb1; '
+         f'SRC_BOOT_MNT="{BOOT}"; collect_facts; write_record')
+rec = os.path.join(ROOT_M, "var", "backups", "meshbox-mirror")
+have = sorted(os.listdir(rec)) if os.path.isdir(rec) else []
+check("t37 the mirror carries its own reconstruction record",
+      r.returncode == 0 and {"README-current.txt", "blocklayout.txt", "blkid.txt"} <= set(have),
+      f"{r.stdout}{r.stderr} files={have}")
+readme = text_of(os.path.join(rec, "README-current.txt"))
+check("t37 the record names what was copied: engine hash, package count, kernel",
+      "engine md5:" in readme and "kernel running:" in readme
+      and "dpkg packages installed:" in readme, readme[:200])
+check("t37 the record captures the block layout and the filesystem IDs of both media",
+      "PARTUUID" in text_of(os.path.join(rec, "blocklayout.txt"))
+      and os.path.isfile(os.path.join(rec, "blkid.txt")),
+      text_of(os.path.join(rec, "blocklayout.txt"))[:200])
+
+print(f"\nF44: {len(PASS)} checks passed")

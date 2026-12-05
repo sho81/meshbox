@@ -190,5 +190,20 @@ with tempfile.TemporaryDirectory() as d:
           loaded["k1"]["status"] == "ONLINE"
           and not os.path.exists(statef + ".tmp"))
 
+# --- t13 CI hygiene: a suite that CI never runs is a suite that never ran --------
+# Found while adding F44: test-f42.py and test-f43.py had been committed and never
+# registered as a step, so they had never once run on the runner.
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+wf_path = os.path.join(root, ".github", "workflows", "test.yml")
+suites = sorted(f for f in os.listdir(os.path.join(root, "tests"))
+                if f.startswith("test-") and f.endswith(".py"))
+if os.path.exists(wf_path):
+    wf = open(wf_path, encoding="utf-8").read()
+    missing = [f for f in suites if f not in wf]
+    check("t13 every suite in tests/ has a CI step (missing: %s)" % ", ".join(missing),
+          not missing and len(suites) >= 25)
+else:
+    check("t13 CI workflow exists at .github/workflows/test.yml", False)
+
 print(f"core: {failures} failures")
 sys.exit(1 if failures else 0)
