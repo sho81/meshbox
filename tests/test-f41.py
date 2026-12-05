@@ -203,6 +203,15 @@ check("t7 the clamp matches the peer, not this host (saddr in output would never
       "ip saddr @hamnet tcp option maxseg" not in NFT, "")
 check("t7 a rate limit exists because airOS has none",
       "limit rate" in NFT, "")
+_nft_code = "\n".join(l for l in NFT.splitlines() if not l.lstrip().startswith("#"))
+_open_block = re.search(r"^table inet meshbox_aptcache \{$", _nft_code, re.M)
+check("t7 re-applying cannot stack rules (nft -f adds objects, it does not replace)",
+      "table inet meshbox_aptcache { }" in _nft_code
+      and _open_block is not None
+      and _nft_code.index("delete table inet meshbox_aptcache") < _open_block.start(),
+      "doubling the limit rule would let ~2x the intended Hamnet traffic through")
+check("t7 the reset is scoped to our own table, no flush ruleset",
+      "flush ruleset" not in _nft_code, "")
 
 # ---------------------------------------------------------------- t8 selector
 check("t8 selector uses only tools the box has (no nc, no jq)",

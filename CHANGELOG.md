@@ -6,6 +6,16 @@ engine comments and test file names.
 
 ## 2026-12-05
 
+- Fixed a second live finding in the nft artifact: applying it twice left **two copies
+  of every rule** in the kernel, because `nft -f` adds objects instead of replacing them
+  (install run plus `systemctl restart nftables` on the cache host did exactly that). Not
+  cosmetic — a packet refused by the first `limit rate` bucket was accepted by the second,
+  i.e. about twice the intended Hamnet rate. The file now declares its own table empty and
+  deletes it before the real block, so it resets itself; no `flush ruleset`, which would
+  also remove a firewall owned by someone else on the same host. Verified on the host: two
+  applies and a service restart keep 3 rules on port 3142, and the 200/403 behaviour is
+  unchanged. Two new checks in `tests/test-f41.py` (71 checks).
+
 - F41 is **live on two machines** (the Hamnet lane is the one piece still missing, so the site
   has never used it): `apt-cacher-ng 3.7.4` on the cache host with this repo's config as
   `local.conf` and the distro `acng.conf` renamed to `.dpkg-dist` (its ~12 `Remap-` lines merge

@@ -63,6 +63,14 @@ sudo install -m 0644 apt-cacher-ng-meshbox.conf /etc/apt-cacher-ng/local.conf
 sudo mv /etc/apt-cacher-ng/acng.conf /etc/apt-cacher-ng/acng.conf.dpkg-dist
 sudo install -m 0644 nft-meshbox-aptcache.nft /etc/nftables.conf
 sudo nft -c -f /etc/nftables.conf && sudo systemctl enable --now nftables
+# Applying the file twice is safe on purpose: `nft -f` ADDS objects, so a file
+# without a self-reset leaves a second copy of every rule behind (measured:
+# install + `systemctl restart nftables` doubled them, and a second `limit rate`
+# bucket lets about twice the intended Hamnet traffic through). The file starts
+# with `table inet meshbox_aptcache { }` + `delete table inet meshbox_aptcache`
+# so it replaces itself; check with `nft -a list chain inet meshbox_aptcache guard`.
+# No `flush ruleset` anywhere: that would also delete a firewall somebody else
+# owns on this host.
 sudo systemctl restart apt-cacher-ng
 ```
 

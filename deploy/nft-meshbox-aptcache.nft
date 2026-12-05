@@ -17,6 +17,21 @@
 # Read the counters after a window run:  nft list table inet meshbox_aptcache
 # (packets == 0 on `from_hamnet' means Hamnet traffic never arrived — the airOS
 #  rule or the route is the problem, not apt).
+#
+# Re-applying this file is safe, and it HAS to be idempotent: `nft -f` ADDS
+# objects, it does not replace them, so applying it twice used to leave two
+# identical rules in every chain. That is not cosmetic — a packet refused by the
+# first `limit rate' bucket falls through to the second bucket and gets accepted,
+# so the Hamnet rate limit would have allowed roughly twice the intended traffic.
+# Measured on the cache host 2026-12-05: install run + `systemctl restart
+# nftables` produced exactly that doubling. The two lines below (declare the
+# table empty, then delete it) make the file self-resetting: the delete cannot
+# fail on a fresh machine because the line before it just created the table, and
+# nothing outside this table is touched — no `flush ruleset`, which would also
+# throw away a firewall somebody else owns on the same host.
+
+table inet meshbox_aptcache { }
+delete table inet meshbox_aptcache
 
 table inet meshbox_aptcache {
 
