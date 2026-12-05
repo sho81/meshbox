@@ -1,4 +1,4 @@
-# Feature history (F1–F42)
+# Feature history (F1–F43)
 
 F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -869,3 +869,23 @@ apt list keeps the old count and two-TTL-old counts shout (t8); unknown-in-red a
 next-slot+countdown (t12); constants (t13); and every new function stays local — no
 socket/http anywhere in their source (t14). Moving the package-source block broke no
 ordering assertion in the F26/F36/F37/F41 suites.
+
+## F43 · One table design — kv tables left-aligned, live since 2026-12-05
+
+User spec 2026-12-05: the fact tables (Operating system, Package source, Reboot
+policy, Boot guard — and since F38 the header facts table) rendered as compact
+islands: `table.kv { width:auto; margin:0 auto }` centered them while every
+sortable table spans full width from the left margin. The kv rule now matches
+the page: `width:100%; margin:0 0 14px`. Labels and cells were already
+left-aligned (`th,td { text-align:left }`); what got unified is the table box,
+so the row borders of every section line up with the neighbors table. Numbers
+keep their right alignment (`td.num`) — that part of the design is identical to
+the sortable tables already. Deliberately not touched: kv's slightly smaller
+font (13px) and padding — the fact rows carry longer prose than measurement
+rows, the compact face is intentional.
+
+**Tests**: `tests/test-f43.py` — 6 checks: the kv rule is full-width and flush
+left (t1); OS and Package source render as kv tables (t2); Reboot policy and
+Boot guard do too, against a live `boot_guard` state on temp files (t3); the
+header facts table follows the same rule with no exception carved back out
+(t4); `td.num` stays right-aligned (t5).

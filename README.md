@@ -43,7 +43,7 @@ Hamnet host) or a real MAC appears anywhere in the tree — Hamnet *aggregate* p
 All tables are sortable (third click restores device order) and pre-sorted with visible
 sort indicators — the nodes table opens sorted by Last seen (freshest first). Timestamps
 tick live in the browser. The features carry stable internal
-change IDs (F1–F42, F40 unused) which also appear in engine comments and test file
+change IDs (F1–F43, F40 unused) which also appear in engine comments and test file
 names — decoded in [FEATURES.md](FEATURES.md).
 
 One engine file can serve several boxes (F27): an optional `box-config.json`

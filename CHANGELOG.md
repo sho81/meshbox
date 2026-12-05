@@ -43,7 +43,7 @@ engine comments and test file names.
   `tests/test-f41.py` (69 checks); suites re-run against the engine installed on the box.
 - Not done on purpose: no `apt-get upgrade` yet (139 packages are upgradable, no newer kernel
   than the running one), and the airOS port-forward is the operator's step.
-- **F42 committed (not yet deployed):** new `Operating system` block above `Network
+- **F42 deployed (engine md5 `c96f60aa…` on the box, repo/working copy/mirror byte-identical; first run created `os-facts.json`; side finding: the masked `apt-daily*.timer` units carried `failed` flags — cleared via `systemctl reset-failed`, system back to running/0):** new `Operating system` block above `Network
   interfaces` — distro, kernel+arch, board model, memory, load, systemd state/failed units,
   open updates from the local apt index (cached 30 min in `os-facts.json`, red when the
   counter itself goes stale), last dpkg action; the `Package source` block moved directly
@@ -52,6 +52,13 @@ engine comments and test file names.
   decision stands, no timer, no unattended-upgrades. `tests/test-f42.py` (25 checks); all
   existing suites re-run green (f18/f19 fail identically before and after — path
   resolution when invoked from tests/, unrelated).
+
+- **F43 deployed the same evening:** one table design — the `table.kv` rule
+  (Operating system, Package source, Reboot policy, Boot guard, header facts) changed
+  from centered compact (`width:auto; margin:0 auto`) to full width flush left
+  (`width:100%; margin:0 0 14px`), matching every sortable table on the page; labels
+  were already left-aligned, row borders now line up page-wide, `td.num` stays right.
+  `tests/test-f43.py` (6 checks).
 
 ## 2026-12-04
 

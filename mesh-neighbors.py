@@ -3647,8 +3647,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     table.sortable a:hover {{ color:#cfc; border-bottom-color:#cfc; }}
     .ext {{ font-size:10px; color:#8ab88a; margin-left:2px; }}
     /* F38: header facts table — the station identity, the clocks and the next
-       reboot as one grouped block in the design of the sections below it */
-    table.kv {{ width:auto; margin:0 auto 14px; border-collapse:collapse;
+       reboot as one grouped block in the design of the sections below it.
+       F43: every kv table is left-aligned and full-width like all other tables
+       on the page — one table design, no islands of centered compact layout. */
+    table.kv {{ width:100%; margin:0 0 14px; border-collapse:collapse;
                 font-size:13px; }}
     table.kv th, table.kv td {{ border-bottom:1px solid #233; padding:4px 12px;
                                 text-align:left; }}
