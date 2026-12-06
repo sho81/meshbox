@@ -8,7 +8,7 @@ state field "snr_db"); the stair must align vertically, so bar and number go
 into separate cells; and both neighbor tables need identical column positions
 (shared COLGROUP, MeshCom gains an empty Node column and "Last seen" header).
 
-  t1   version bump: MESHBOX_VERSION minor == 46
+  t1   version bump: MESHBOX_VERSION minor >= 46
   t2   update_nodes_ever writes snr_db on create AND overwrites on re-sighting
   t3   update_meshcom_ever same, incl. gw + same-event re-serve + no-regress
   t4   merged table: headers SNR + Last SNR (dB) in that order
@@ -58,9 +58,11 @@ spec.loader.exec_module(mn)
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
 mn.names = {}                          # name map global normally loaded in main()
 
-# t1: version bump rides with the feature
-check("t1 semver 1.46.x", re.fullmatch(r"1\.46\.\d+", mn.MESHBOX_VERSION),
-      mn.MESHBOX_VERSION)
+# t1: version bump rides with the feature. Pinned as "minor >= 46", not "== 1.46.x":
+# an exact pin here would make every later feature break this unrelated suite (F47
+# checks the actual policy — minor == newest documented F-number — in test-f47.py).
+check("t1 semver, minor at least 46", re.fullmatch(r"1\.\d+\.\d+", mn.MESHBOX_VERSION)
+      and int(mn.MESHBOX_VERSION.split(".")[1]) >= 46, mn.MESHBOX_VERSION)
 
 # t2: nodes-ever state gains snr_db — created, then overwritten by the newer sighting
 td = tempfile.mkdtemp(prefix="f46-")

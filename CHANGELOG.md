@@ -6,6 +6,21 @@ engine comments and test file names.
 
 ## 2026-12-06
 
+- F47 is new: **the backup mirror gets its own block on the page.** The F44
+  manifest is read straight off the source side (one JSON read per cron minute, no
+  mount, no subprocess) and rendered after the Storage table: last run + age, what
+  the run proved, duration with the per-pass breakdown, bytes and package count, the
+  two fsck return codes, every rsync pass's return code (`=24` explained as files
+  changing during a live scan, anything else called an **incomplete copy**), and the
+  reconstruction record's location. A run older than 8 days is **STALE in red** — a
+  weekly backup that quietly stopped is the failure mode worth shouting about. No
+  script and no manifest means no block; script installed but never run means
+  „installed, never run" in red (the F41 lesson: an unseen mechanism is a mechanism
+  nobody trusts). The manifest's UUIDs, PARTUUIDs and engine hash never reach the
+  page — the repo is public, and this was the first place they could have. Suite
+  `tests/test-f47.py` (36 checks, own CI step); `MESHBOX_VERSION` → 1.47.0, and
+  `test-f46`'s version pin became `minor >= 46` so future features cannot break it.
+
 - F44 follow-up, found while verifying the first mirror run: **`--verify` and
   `--fixup` now mount the target themselves**. The stick is unmounted by design — and
   in that state both modes answered „target is not mounted" with rc 1, so the one

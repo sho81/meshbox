@@ -34,6 +34,7 @@ Hamnet host) or a real MAC appears anywhere in the tree — Hamnet *aggregate* p
 | **Package source** | the box has no internet of its own: while it stands at its site it fetches packages through one apt-cacher-ng behind Hamnet. A selector probes the two addresses of that one cache host (home LAN when the box is here, Hamnet address when it is there), writes the apt drop-in and records the choice in `apt-proxy.json`; the page then names the active source, when it was chosen, the configured maintenance window with live countdown to its next slot (the honest answer to "when does apt run next" — F41 decided: manual, never a timer), how old the fetched index is and what each candidate's probe said (F41, window row F42) |
 | **Network interfaces** | one row per interface (lo omitted): link state, MAC and every IPv4/IPv6 address with scope labels (global/ULA/link) and dynamic-lease hints; default route tagged, Hamnet referrals as footer line — your "how do I connect here" table |
 | **Storage** | every persistent physical disk (`sd*`, `mmcblk*`, `hd*`, NVMe; zram/loop excluded): total size, used, available, %, mount points — df semantics summed per disk |
+| **Backup mirror** | the F44 mirror script keeps a bootable copy of the whole box on the second USB stick; the page reads that script's manifest from the source side (no mount, no subprocess) and says when the copy was made and how old it is (**STALE in red** past 8 days — a weekly backup that quietly stopped is the failure mode), what the run proved, its duration per pass, what was copied, the read-only fsck verdicts, every rsync return code, and that an installed-but-never-run script is spelled out in red. File-system IDs from the manifest never reach the page (F47) |
 | **Clock & NTP** | device clocks of the repeater (auto-syncs the repeater when it lags) and the MeshCom GPS/RTC unit, plus the Pi's own NTP state and your browser's clock; a per-row button can manually set any clock (Pi or attached device) from the browser via `/settime` |
 | **Temperatures** | one row per thermal source (the Pi 3 B+ has exactly one: the SoC) with the current reading and the permanent absolute min/max incl. date+time (UTC) — state survives reboots in `temps-ever.json`, delete it to reset |
 | **PiUPS+ / Power** | UPS status bits + five traced electrical readings, parsed from the piupsmonitor daemon's debug log tail — zero extra I²C traffic |
@@ -43,7 +44,7 @@ Hamnet host) or a real MAC appears anywhere in the tree — Hamnet *aggregate* p
 All tables are sortable (third click restores device order) and pre-sorted with visible
 sort indicators — the nodes table opens sorted by Last seen (freshest first). Timestamps
 tick live in the browser. The features carry stable internal
-change IDs (F1–F44, F40 unused) which also appear in engine comments and test file
+change IDs (F1–F47, F40 unused) which also appear in engine comments and test file
 names — decoded in [FEATURES.md](FEATURES.md).
 
 One engine file can serve several boxes (F27): an optional `box-config.json`
@@ -145,6 +146,7 @@ python3 tests/test-f41.py mesh-neighbors.py
 python3 tests/test-f42.py mesh-neighbors.py
 python3 tests/test-f43.py mesh-neighbors.py
 python3 tests/test-f44.py            # the mirror script needs no engine argument
+python3 tests/test-f47.py mesh-neighbors.py
 python3 tests/test-f45.py mesh-neighbors.py
 python3 tests/test-f46.py mesh-neighbors.py
 ```

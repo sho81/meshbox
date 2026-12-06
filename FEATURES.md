@@ -1,4 +1,4 @@
-# Feature history (F1–F44)
+# Feature history (F1–F47)
 
 F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -1007,6 +1007,45 @@ page's last footer, content/href, hex acceptance + 7-char shortening, junk and
 injection rejection, missing file, box-config relocation via a staged engine
 copy). Old suites that format `HTML_TEMPLATE` themselves (`test-f21`, `test-f32`)
 gained the `version_footer` argument.
+
+## F47 · The backup mirror gets its own block on the page — introduced 2026-12-06
+
+The F44 mirror had been running for four green cycles before anybody could see it: the
+manifest sat in `/var/lib/meshcore/mirror-latest.json` and the only way to read it was a
+shell on the box. F47 puts it on the page, in a **Backup mirror** block directly after the
+Storage table it belongs to.
+
+**Rows:** `Last run` (stamp + age, and **STALE in red** when nothing ran for more than
+`MIRROR_STALE_S` = 8 days — the weekly timer plus jitter, so a dead timer is what this row
+shouts about, because a backup that quietly stopped is the real failure mode); `Verdict`
+(what the run actually proved: copy complete, both file systems clean, boot chain present —
+or `FAILED` with the script's own recorded reason); `Duration of that run` (total plus the
+per-pass breakdown, the numbers that turned the plan's „4–8 min" into a measured 2.7 h);
+`Copied` (bytes from the running system, package count); `Mirror volume` (target size, and
+the reminder that it stays unmounted between runs); `File systems after umount` (the two
+read-only fsck return codes); `rsync passes` (each pass's return code: `=24` is explained as
+files changing during the scan, anything else is called an **incomplete copy**);
+`Reconstruction record` (where the package/block-layout dumps live inside the mirror).
+
+**Gating, deliberately asymmetric:** no manifest and no mirror script ⇒ no block at all (a
+box without a target stick stays empty. Script installed but no manifest ⇒ „installed, never
+run" in red — a mechanism that exists but never ran has to be visible, the F41 lesson. A
+truncated or wrongly shaped manifest is treated the same way: **no verdict beats a stale
+verdict**, so the engine never renders the last good record as if it were current.
+
+**Privacy:** the manifest identifies our media — ext4 UUIDs, PARTUUIDs, the engine hash.
+None of it reaches the page: only dates, ages, sizes, durations and verdicts. `test-f47.py`
+t11 asserts exactly that, because this block is the first place the F44 identifiers would
+ever have appeared in public.
+
+**Cost per cron minute:** one JSON read. Nothing is mounted, no subprocess, no network.
+Both paths are box-config relocatable (`mirror_manifest_file`, `mirror_script`).
+
+**Tests**: `tests/test-f47.py` — 36 checks, including the page-level gating and a staged
+engine copy to prove the box-config keys. It also stops pinning the version to one number:
+the suite asserts *minor == newest F-number documented in FEATURES.md*, which is the F45
+policy itself; `test-f46.py` was relaxed to `minor >= 46` so a later feature cannot break an
+unrelated suite.
 
 ## F46 · "Last SNR" for every row + separate stair/value columns — introduced 2026-12-06
 

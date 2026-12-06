@@ -119,6 +119,10 @@ HTML_OUT = os.path.join(WWW_DIR, "neighbors.html")
 #     "git_rev_file": "/var/lib/meshcore/git-rev.txt",  (F45: where the deploy
 #         wrote the full git hash shown in the page footer; the default is that
 #         exact path, the key exists for test/override cases)
+#     "mirror_manifest_file": "/var/lib/meshcore/mirror-latest.json",  (F47: the
+#         F44 mirror script's manifest, shown as the "Backup mirror" block)
+#     "mirror_script": "/usr/local/bin/meshbox-mirror.sh",  (F47: presence of this
+#         file is what makes "installed, never run" appear instead of no block)
 #     "net_heal": { "iface": "wlan0", "after_min": 5, "cooldown_min": 10,
 #                   "max_attempts": 6, "keep_min": 1440 } }  (F36: network
 #         self-heal tuning; "iface": "" switches it off, and no overlay key can
@@ -204,7 +208,7 @@ USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 #      deployments; MAJOR is reserved for breaking changes of the config or
 #      state-file formats. Bump it here with each feature; the page footer,
 #      FEATURES.md and CHANGELOG.md must agree with it.
-MESHBOX_VERSION = "1.46.0"
+MESHBOX_VERSION = "1.47.0"
 MESHBOX_REPO_URL = "https://github.com/sho81/meshbox"
 # Full git hash of what is deployed: the box has no repo checkout, so the
 # deploy step writes `git rev-parse HEAD` into this box-local file. Missing or
@@ -3561,6 +3565,141 @@ def render_os_html(facts, apt_cnt, apt_st, now_utc):
             + "</table></div>")
 
 
+# --------------------------------------------------------------------------- F47
+# The F44 backup mirror, on the page. The mirror script writes its manifest on the
+# SOURCE side (/var/lib/meshcore/mirror-latest.json) exactly so that the question
+# „is there a bootable copy of this box, when was it made, and is it proven" can be
+# answered without mounting the stick — so this block is one JSON read per cron
+# minute, no mounting, no subprocess.
+#
+# What must never reach this public page: the UUIDs and PARTUUIDs inside that
+# manifest. They identify our media (the F41 privacy rule); the page shows dates,
+# ages, sizes, durations and verdicts, nothing that names this station's hardware.
+MIRROR_MANIFEST_FILE = (_BOX["mirror_manifest_file"]
+                        if isinstance(_BOX.get("mirror_manifest_file"), str)
+                        else os.path.join(STATE_DIR, "mirror-latest.json"))
+MIRROR_SCRIPT_FILE = (_BOX["mirror_script"]
+                      if isinstance(_BOX.get("mirror_script"), str)
+                      else "/usr/local/bin/meshbox-mirror.sh")
+# The timer runs weekly with up to 30 min of jitter; more than 8 days without a run
+# means the timer is not firing. A backup that quietly stopped is the real failure
+# mode, so that is the case this row has to shout about.
+MIRROR_STALE_S = 8 * 24 * 3600
+
+
+def load_mirror_manifest(path=None, marker=None):
+    """F47: the F44 manifest, or None when this box has no mirror to talk about.
+
+    No script and no manifest => None: a box without a target stick shows no block at
+    all on the box that has no target stick. Script installed but no manifest => {"never_run": True}: a
+    mechanism that exists but never ran must be visible, not absent (the F41 lesson).
+    Unreadable/corrupt manifest => same, because „no verdict" beats a stale verdict.
+    """
+    path = path or MIRROR_MANIFEST_FILE
+    marker = marker or MIRROR_SCRIPT_FILE
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"never_run": True} if os.path.exists(marker) else None
+
+
+def render_mirror_html(st, now_utc):
+    """F47: kv rows for the backup mirror — age, verdict, cost, what was copied."""
+    if st.get("never_run"):
+        return ('<div style="font-size:11px;line-height:1.5"><table class="kv">\n'
+                '<tr><th>Mirror</th><td><b style="color:#c33">installed, never run</b>'
+                ' &mdash; no manifest, so nothing has been copied yet</td></tr>\n'
+                '</table></div>')
+    now_epoch = int(now_utc.timestamp())
+    epoch = st.get("epoch")
+    epoch = int(epoch) if isinstance(epoch, (int, float)) and epoch else None
+    age = max(0, now_epoch - epoch) if epoch else None
+    rows = []
+
+    if age is None:
+        rows.append(("Last run", '<b style="color:#c33">unknown (manifest has no stamp)</b>'))
+    else:
+        stamp = datetime.fromtimestamp(epoch, timezone.utc).strftime(RB_ISO)
+        val = f"{htmllib.escape(stamp)} ({humanize_secs(age)} ago)"
+        if age > MIRROR_STALE_S:
+            val = (f'<b style="color:#c33">STALE: no mirror run for {humanize_secs(age)}</b>'
+                   f" &mdash; last was {htmllib.escape(stamp)}")
+        rows.append(("Last run", val))
+
+    ok = st.get("ok")
+    if ok is True:
+        rows.append(("Verdict", "copy complete, both file systems clean, boot chain present"))
+    else:
+        detail = str(st.get("detail") or "no detail recorded")[:200]
+        rows.append(("Verdict", f'<b style="color:#c33">FAILED</b> &mdash; '
+                                f"{htmllib.escape(detail)}"))
+
+    dur = st.get("durations_s")
+    if isinstance(dur, dict):
+        total = dur.get("total")
+        bits = [f"{k} {humanize_secs(int(v))}" for k, v in sorted(dur.items())
+                if k != "total" and isinstance(v, (int, float))]
+        if isinstance(total, (int, float)):
+            val = humanize_secs(int(total))
+            if bits:
+                val += f" ({', '.join(bits)})"
+            rows.append(("Duration of that run", val))
+
+    src = st.get("source")
+    if isinstance(src, dict):
+        bits = []
+        used = src.get("root_used_bytes")
+        if isinstance(used, (int, float)):
+            bits.append(f"{_human_bytes(int(used))} from the running system")
+        pkgs = src.get("packages_installed")
+        if isinstance(pkgs, int) and pkgs:
+            bits.append(f"{pkgs} packages recorded")
+        if bits:
+            rows.append(("Copied", " &mdash; ".join(bits)))
+
+    tgt = st.get("target")
+    if isinstance(tgt, dict):
+        rb = tgt.get("root_bytes")
+        if isinstance(rb, (int, float)):
+            rows.append(("Mirror volume", f"{_human_bytes(int(rb))} "
+                                          "(stays unmounted between runs)"))
+
+    fs = st.get("fsck")
+    if isinstance(fs, dict):
+        rrc, brc = fs.get("root_rc"), fs.get("boot_rc")
+        val = (f"clean (root rc={htmllib.escape(str(rrc))}, boot rc={htmllib.escape(str(brc))})"
+               if fs.get("ok") else
+               f'<b style="color:#c33">check failed (root rc={htmllib.escape(str(rrc))}, '
+               f'boot rc={htmllib.escape(str(brc))})</b>')
+        rows.append(("File systems after umount", val))
+
+    rs = st.get("rsync")
+    if isinstance(rs, dict) and rs.get("passes"):
+        passes = [str(p) for p in rs["passes"]]
+        odd = [p for p in passes if not p.endswith("=0")]
+        if rs.get("ok"):
+            val = ", ".join(htmllib.escape(p) for p in passes)
+            if odd:
+                val += (' <span title="files changed while rsync was scanning '
+                        "(live system), that is normal\">&mdash; changed during scan</span>")
+        else:
+            val = ('<b style="color:#c33">incomplete copy: '
+                   + ", ".join(htmllib.escape(p) for p in odd) + "</b>")
+        rows.append(("rsync passes", val))
+
+    rec = st.get("record_dir")
+    if isinstance(rec, str) and rec.startswith("/"):
+        rows.append(("Reconstruction record", "inside the mirror at "
+                                              f"{htmllib.escape(rec)}"))
+    return ('<div style="font-size:11px;line-height:1.5"><table class="kv">\n'
+            + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>\n" for k, v in rows)
+            + "</table></div>")
+
+
 RB_ISO = "%Y-%m-%d %H:%M:%S UTC"      # F38: the "Started ..." format for the next reboot
 
 
@@ -4118,7 +4257,8 @@ def build_merged_table(rows, state, now_utc):
 def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp=None,
                ups=None, wd_devices=None, storages=None, temps=None, temps_ever=None,
                nets=None, net_heal=None, meshcom_ever=None, meshcom_fresh=None,
-               reboot_st=None, boot_st=None, apt_st=None, os_facts=None, apt_cnt=None):
+               reboot_st=None, boot_st=None, apt_st=None, os_facts=None, apt_cnt=None,
+               mirror_st=None):
     if nodes_ever is not None:
         table = build_merged_table(rows, nodes_ever, now_utc)
     else:
@@ -4169,6 +4309,11 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
     # F19: physical storage (sd*) with size/usage/mounts — between watchdog and clock.
     if storages is not None:
         sections.append("<h3>Storage</h3>\n" + render_storage_html(storages))
+    # F47: the backup mirror answers the question the media table leaves open — is one
+    # of these disks a proven bootable copy, and when was it last made? Directly under
+    # Storage, and shown whenever a manifest exists or the mirror script is installed.
+    if mirror_st is not None:
+        sections.append("<h3>Backup mirror</h3>\n" + render_mirror_html(mirror_st, now_utc))
     # F13: always shown — the Pi system row and the manual time-sync buttons must be
     # visible even when no device clock is present (that is often exactly when NTP is down).
     if ntp is not None:
@@ -4308,6 +4453,9 @@ def main():
     # F42: OS facts (all local reads) plus the cached upgradable count — apt list
     # reads only the local index and runs at most once per OS_APT_COUNT_TTL_S.
     os_facts = load_os_facts()
+    # F47: the F44 mirror's manifest (source side, already written by the mirror
+    # script). One JSON read — no mount, no subprocess, nothing that costs radio time.
+    mirror_st = load_mirror_manifest()
     apt_cnt = apt_upgradable_state(now_utc)
 
     cores = [p for p in infos if p["role"] == "meshcore"]
@@ -4334,7 +4482,7 @@ def main():
                temps=temps, temps_ever=temps_ever, nets=nets, net_heal=net_heal,
                meshcom_ever=meshcom_ever, meshcom_fresh=meshcom_fresh,
                reboot_st=reboot_st, boot_st=boot_st, apt_st=apt_st,
-               os_facts=os_facts, apt_cnt=apt_cnt)
+               os_facts=os_facts, apt_cnt=apt_cnt, mirror_st=mirror_st)
     def _role_tag(p):
         return p["role"] + ("(stale)" if p.get("stale") else "")
     roles = ", ".join(f"{os.path.basename(p['port'])}={_role_tag(p)}" for p in infos)
