@@ -36,8 +36,8 @@
 #   --check                    gates + identity facts, writes nothing        rc 0/1
 #   --init --yes               DESTROY: wipefs + mkfs the two target parts
 #   --sync                     the mirror run (default when no mode is given)
-#   --fixup                    rewrite cmdline.txt + fstab inside the mounted trees
-#   --verify                   check the boot chain inside the mounted trees
+#   --fixup                    rewrite cmdline.txt + fstab on the target (mounts it
+#   --verify                   prove the boot chain on the target    as needed)
 #   --selftest                 print the overridable variables
 #
 # Never here: any shutdown/poweroff/halt verb (F37 policy — the box only ever
@@ -369,6 +369,39 @@ umount_both() {
     return $rc
 }
 
+# --verify and --fixup work on a stick that normally is NOT mounted - that is the
+# state it lives in, and exactly the state an operator wants to check. So they mount
+# it themselves. Only what we mounted gets unmounted again: a stick someone mounted
+# by hand stays mounted.
+WE_MOUNTED=0
+mount_it_needed() {
+    [[ -n $DST_MOUNTED ]] && return 0
+    mount_both || { note "cannot mount $DST_BOOT_DEV/$DST_ROOT_DEV"; return 1; }
+    WE_MOUNTED=1
+    trap '[[ $WE_MOUNTED -eq 1 ]] && umount_both' EXIT INT TERM
+    return 0
+}
+
+# A mirror nobody refreshed for a week is the failure mode of this whole feature, so
+# --check reports the age of the last run as well. Information, not a gate: a fresh
+# box legitimately has no manifest yet.
+manifest_age_note() {
+    [[ -r $STATE ]] || { note "no manifest at $STATE - this box has never been mirrored"; return 0; }
+    local line
+    line=$(python3 - "$STATE" <<'PY' 2>/dev/null || true
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+    print("last run: %.1f d ago (ok=%s, %s)"
+          % ((time.time() - d.get("epoch", 0)) / 86400.0, d.get("ok"), d.get("utc")))
+except Exception:
+    pass
+PY
+)
+    [[ -n $line ]] && note "$line"
+    return 0
+}
+
 fsck_both() {
     # -n: never write, and -f: do not trust the "clean" flag. rc 0 = clean is the
     # only accepted answer: this is the measurable proof that the copy is a closed
@@ -473,10 +506,11 @@ if [[ ${BASH_SOURCE[0]:-$0} != $0 ]]; then
 fi
 
 case $MODE in
-    check) collect_facts; show_facts; run_gates check && note "all gates pass"; exit $? ;;
+    check) collect_facts; show_facts; manifest_age_note
+           run_gates check && note "all gates pass"; exit $? ;;
     init)  run_gates init || { collect_facts; show_facts; exit 1; }; do_init; exit $? ;;
-    fixup) collect_facts; fixup; exit $? ;;
-    verify) collect_facts; verify_chain; exit $? ;;
+    fixup) collect_facts; mount_it_needed || exit 1; fixup; exit $? ;;
+    verify) collect_facts; mount_it_needed || exit 1; verify_chain; exit $? ;;
     sync)
         run_gates sync || { show_facts; exit 1; }
         exec 9>"$LOCK"

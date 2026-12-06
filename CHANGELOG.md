@@ -6,6 +6,17 @@ engine comments and test file names.
 
 ## 2026-12-06
 
+- F44 follow-up, found while verifying the first mirror run: **`--verify` and
+  `--fixup` now mount the target themselves**. The stick is unmounted by design — and
+  in that state both modes answered „target is not mounted" with rc 1, so the one
+  question an emergency asks („is this mirror bootable?") could not be answered.
+  They now mount, work, and unmount only what they mounted. `--check` also reports the
+  age of the last run (`last run: 0.0 d ago (ok=True …)`, or „never been mirrored"):
+  a weekly mirror fails quietly first. Measured on the box: **9876 s** for the first
+  full mirror, **170–282 s** per incremental run, boot chain proven, target left
+  unmounted. Suite `tests/test-f44.py` 62 → **67 checks** (sub-command level with
+  stub `mount`/`umount`). No engine change, so `MESHBOX_VERSION` stays 1.46.0.
+
 - F46 is new: **"Last SNR" fills every row; stairs get their own column; both tables aligned.**
   State entries gained `snr_db` (SNR of the most recent sighting; never regressed by older
   re-served events), the SNR column became **Last SNR (dB)** with live values in full colour and

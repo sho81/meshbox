@@ -45,6 +45,8 @@ functions, then runs its real rewrite code against temp trees.
   t36  --init may enter the cloned-ID state that --sync refuses, but never the
        'live root is on the target disk' state
   t37  the mirror carries its own reconstruction record (README, block layout, IDs)
+  t38  --verify/--fixup mount the unmounted stick themselves, and clean up again
+  t39  --check reports the age of the last run (a stale mirror is the real risk)
 """
 
 import hashlib
@@ -55,6 +57,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PASS = []
@@ -517,5 +520,69 @@ check("t37 the record captures the block layout and the filesystem IDs of both m
       "PARTUUID" in text_of(os.path.join(rec, "blocklayout.txt"))
       and os.path.isfile(os.path.join(rec, "blkid.txt")),
       text_of(os.path.join(rec, "blocklayout.txt"))[:200])
+
+# ------------------------------------------ verify/fixup on a stick that is unmounted
+# Found on the box the morning after the first sync: the unit had finished and
+# unmounted the stick, and the command the operator reaches for next -- `--verify` --
+# answered 'target is not mounted' and failed. The stick's normal state IS unmounted,
+# so --verify and --fixup now mount it themselves and clean up afterwards. Stub mount
+# and umount on PATH: the whole script runs for real, only the mount syscall is faked.
+run_mode('MODE=fixup; collect_facts; fixup')      # tree back to one consistent state
+
+STUB = os.path.join(TD, "bin")
+os.makedirs(STUB, exist_ok=True)
+MOUNT_LOG = os.path.join(TD, "mount.log")
+for name in ("mount", "umount"):
+    p = os.path.join(STUB, name)
+    with open(p, "w") as f:
+        f.write('#!/bin/sh\nprintf "%s %%s %%s\\n" "$@" >> "%s"\nexit 0\n'
+                % (name, MOUNT_LOG))
+    os.chmod(p, 0o755)
+STUB_ENV = {"PATH": STUB + os.pathsep + os.environ["PATH"]}
+STUB_ENV.update({"MESHBOX_MIRROR_DST_BOOT": "/dev/fake1", "MESHBOX_MIRROR_DST_ROOT": "/dev/fake2"})
+STUB_ENV.update(ENV)
+
+
+def run_script(*args):
+    env = dict(os.environ)
+    env.update(STUB_ENV)
+    return subprocess.run(["bash", SCRIPT] + list(args), capture_output=True,
+                          text=True, env=env)
+
+
+open(MOUNT_LOG, "w").close()
+r = run_script("--verify")
+mlog = text_of(MOUNT_LOG)
+check("t38 --verify works on the stick's normal, unmounted state",
+      r.returncode == 0 and "boot chain present" in (r.stdout + r.stderr),
+      r.stdout + r.stderr)
+check("t38 --verify mounts both partitions itself and unmounts them afterwards",
+      mlog.count("mount /dev/fake") == 2 and mlog.count("umount ") == 2, repr(mlog))
+
+os.remove(os.path.join(BOOT, "kernel8.img"))
+r = run_script("--verify")
+check("t38 --verify still fails loudly when the copied boot chain is incomplete",
+      r.returncode != 0 and "verify: missing: boot/kernel8.img" in r.stderr,
+      r.stdout + r.stderr)
+open(os.path.join(BOOT, "kernel8.img"), "w").close()
+
+STATE_AGE = os.path.join(TD, "age.json")
+STUB_ENV["MESHBOX_MIRROR_STATE"] = STATE_AGE
+with open(STATE_AGE, "w") as f:
+    json.dump({"schema": 1, "epoch": int(time.time()) - 9 * 86400, "ok": True,
+               "utc": "2026-11-27T05:30:00Z"}, f)
+# --check runs the real gates, and a CI box has neither /dev/mmcblk0p2 nor /dev/sdb —
+# so what this test asserts is the report, not the return code.
+r = run_script("--check")
+check("t39 --check reports how old the last mirror is, not only whether the gates pass",
+      "last run: 9." in (r.stdout + r.stderr) and "ok=True" in (r.stdout + r.stderr),
+      r.stdout[-500:] + r.stderr[-300:])
+
+never_env = dict(STUB_ENV)
+never_env["MESHBOX_MIRROR_STATE"] = os.path.join(TD, "none.json")
+r = bash(f'bash "{SCRIPT}" --check', never_env)
+check("t39 a box that has never been mirrored says so instead of pretending",
+      "never been mirrored" in (r.stdout + r.stderr),
+      r.stdout[-400:] + r.stderr[-300:])
 
 print(f"\nF44: {len(PASS)} checks passed")

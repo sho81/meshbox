@@ -890,7 +890,7 @@ Boot guard do too, against a live `boot_guard` state on temp files (t3); the
 header facts table follows the same rule with no exception carved back out
 (t4); `td.num` stays right-aligned (t5).
 
-## F44 · Bootable mirror onto the second USB stick — script + suite live 2026-12-05, timer staged not installed
+## F44 · Bootable mirror onto the second USB stick — live 2026-12-05, weekly timer enabled 2026-12-06
 
 Plan: `DK0MAV-Vollspiegel-Backup-Plan-F44.md` (NAS), Baustein A. The box used to
 be backed up by hand with „SD Card Copier" — which is **not installed** on this
@@ -955,9 +955,11 @@ was off by an order of magnitude. And raw write rate is not the limit either: th
 first real `--sync` copied at **0.6–0.8 MB/s effective** (rsync walks and creates
 176 600 entries on a live 1 GB box), so the first full run is **≈ 3 h**, and even an
 incremental weekly run has to stat that many files twice. Hence `TimeoutStartSec=6h`,
-`Nice=10` and `IOSchedulingClass=best-effort` + `IOSchedulingPriority=7` in the staged
-unit: the dashboard's cron minute must not be starved of the disk. `Persistent=true`
-catches up a missed run after downtime.
+`Nice=10` and `IOSchedulingClass=best-effort` + `IOSchedulingPriority=7` in the unit:
+the dashboard's cron minute must not be starved of the disk. `Persistent=true` catches
+up a missed run after downtime. The timer is **enabled on the box that has the stick**;
+where no target disk exists the units are installed but disabled, and `--check` then
+correctly refuses to run at all.
 
 **Not covered by the mirror:** the piupsmonitor log stick (a third stick, mounted
 separately), and anything in RAM. It is also only as fresh as its last run. The
@@ -965,11 +967,21 @@ separately), and anything in RAM. It is also only as fresh as its last run. The
 is set (OTP 28 = `14ea61d8`, bit 28) and the SD keeps priority while present, so
 the mirror cannot break a normal boot, but the restore path itself is untested.
 
-**Tests**: `tests/test-f44.py` — 62 checks, and it drives the **real script**
+**Tests**: `tests/test-f44.py` — 67 checks, and it drives the **real script**
 through `MESHBOX_MIRROR_*` overrides (temp trees, fake `blkid`/`mount`/`rsync`
-shims) rather than a model of it. CI runs it as its own step. The first real run
-on the box and the numbers it produced are in the ops book, § 4.10 and the
-change history there.
+shims) rather than a model of it; `--verify`/`--check` are also exercised as real
+sub-commands with stub `mount`/`umount` on PATH. CI runs it as its own step. The
+first real run on the box and the numbers it produced are in the ops book, § 4.10
+and the change history there: **9876 s** for the full mirror, **170–282 s** per
+incremental run, boot chain proven (53 files on p1), target left unmounted.
+
+**Fixed after that first run:** `--verify` and `--fixup` refused to work while the
+stick was unmounted — „target is not mounted", rc 1 — which is exactly the state
+the stick lives in and the state an operator checks from. Both modes now mount the
+target themselves and unmount only what they mounted. `--check` additionally
+reports the age of the last run (or „never been mirrored"): the realistic failure
+of a weekly mirror is a run that quietly stopped happening, not a run that fails
+loudly.
 
 ## F45 · Software version + git hash in the page footer — introduced 2026-12-05
 

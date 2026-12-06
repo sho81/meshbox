@@ -151,7 +151,7 @@ power cycle" instead of a rebuild by hand. Plan: `DK0MAV-Vollspiegel-Backup-Plan
 | --- | --- | --- |
 | `meshbox-mirror.sh` | box:`/usr/local/bin/` | `--check` / `--init --yes` / `--sync` / `--fixup` / `--verify` / `--selftest` |
 | `meshbox-mirror.service` | box:`/etc/systemd/system/` | one-shot unit: `TimeoutStartSec=6h`, `Nice=10`, `IOSchedulingClass=best-effort` + `IOSchedulingPriority=7`, `ConditionPathExists=!/var/lib/meshcore/rescue.lock`, log `append:/var/log/meshbox-mirror.log` |
-| `meshbox-mirror.timer` | box:`/etc/systemd/system/` | `Sun *-*-* 06:15:00 UTC` + `RandomizedDelaySec=1800`, `Persistent=true` — **staged, not enabled yet** |
+| `meshbox-mirror.timer` | box:`/etc/systemd/system/` | `Sun *-*-* 06:15:00 UTC` + `RandomizedDelaySec=1800`, `Persistent=true` — **enabled where a target stick exists**, disabled (installed only) where none is plugged in |
 
 Nothing here needs installing a package: `rsync`, `e2fsprogs`, `dosfstools`,
 `util-linux` are on the box already. One trap when checking that by hand: a normal
@@ -163,7 +163,13 @@ every one of them by absolute path.
 meshbox-mirror.sh --check            # gates + identity facts, writes nothing
 meshbox-mirror.sh --init --yes       # DESTROYS the stick: fresh fs IDs, table untouched
 meshbox-mirror.sh --sync             # the mirror run (two rsync passes per filesystem)
+meshbox-mirror.sh --fixup            # rewrite the target's cmdline.txt + fstab
+meshbox-mirror.sh --verify           # prove the target's boot chain
 ```
+
+`--fixup` and `--verify` mount the stick themselves and unmount it again afterwards:
+unmounted is the state the stick normally lives in, and „is this mirror bootable?" is
+the question an emergency asks in exactly that state.
 
 Two facts that decide the design, both measured on the box:
 
@@ -185,9 +191,12 @@ not slow down or hang the box's own boot. The manifest stays on the source at
 `/var/lib/meshcore/mirror-latest.json` so the engine can read it without mounting
 anything. Cost, measured: the stick writes at 2.2 MB/s on USB 2.0 (`dd`,
 `conv=fdatasync`), and the first real `--sync` moved data at 0.6–0.8 MB/s effective
-(rsync metadata over 176k entries on a live box) — so the first full run is ≈ 3 h and
-even an incremental run has to stat that many files twice. That is why the unit is
-bounded (`TimeoutStartSec=6h`) and deprioritised (`Nice=10`, IO best-effort/7). The suite (`tests/test-f44.py`, 62 checks) drives this real script
+(rsync metadata over 176k entries on a live box) — the first full run measured
+**9876 s ≈ 2.7 h**, an incremental run **170–282 s**, because even a nearly empty pass
+has to stat that many files twice. That is why the unit is bounded
+(`TimeoutStartSec=6h`) and deprioritised (`Nice=10`, IO best-effort/7).
+
+The suite (`tests/test-f44.py`, 67 checks) drives this real script
 against temp trees; the gate for „the live root is on the target disk" is the one
 that must never be relaxed, not even for `--init`.
 
