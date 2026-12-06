@@ -21,6 +21,24 @@ engine comments and test file names.
   `tests/test-f47.py` (36 checks, own CI step); `MESHBOX_VERSION` → 1.47.0, and
   `test-f46`'s version pin became `minor >= 46` so future features cannot break it.
 
+- F37's announced **drill ran on schedule and green**: at `2026-12-06 03:15:08 UTC`
+  the engine rebooted the box itself for a pending kernel (`6.18.60 → 6.18.65`),
+  marked the boot and paired it one minute later — `reboot.json`: `kind: policy`,
+  `observed: true`, no unexpected boots, no blockers, `pending_kernel` cleared. The
+  weekly budget that had been raised to 2 for this window went back to 1 the same
+  morning, with **no restart of anything**: the engine re-reads the box config every
+  cron minute, so the page read „max 1/week … mode armed" one minute later. First
+  unattended window survived; the remaining drill is booting *from the mirror*
+  (plan § 6 C), which needs an announced appointment.
+
+- F44 follow-up, found by the F47 block on the page: **`PKG_COUNT` was set but not
+  exported**, so `write_manifest` (which reads its numbers from the environment)
+  recorded `packages_installed: null` on every real run while the record inside the
+  mirror had the number. One-line fix plus `test-f44.py` **t40**: every value the
+  manifest reads via `env.get()` must be exported (67 → **68 checks**). Measured
+  after the fix: incremental run 214 s, `packages_installed: 1679`, `ok: true`,
+  fsck `root=0 boot=0`, target left unmounted.
+
 - F44 follow-up, found while verifying the first mirror run: **`--verify` and
   `--fixup` now mount the target themselves**. The stick is unmounted by design — and
   in that state both modes answered „target is not mounted" with rc 1, so the one
