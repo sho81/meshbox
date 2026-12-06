@@ -57,6 +57,8 @@ functions, then runs its real rewrite code against temp trees.
   t44  a stick without the two-partition shape is refused with the --layout hint
   t45  the udev rule and the target-disk drop-in stay in step with the script
        (same labels, one device letter, no partition work in a helper file)
+  t46  the box config may name the target devices (hand-typed --verify must find the
+       stick), with env still winning and the gates still deciding
 """
 
 import hashlib
@@ -750,5 +752,64 @@ check("t45 the target-disk drop-in names disk, boot and root together, one lette
 check("t45 the pair stays a helper: no partition table work and no automount of the root",
       "mklabel" not in DROPIN and "fstab" not in UDEV_RULE.split("Install:")[-1]
       and "/var/log" not in DROPIN, "")
+
+# ------------------------------------------------- where the target devices come from
+# Measured 2026-12-06: on a box whose stick is sda, a hand-typed `--verify` looked for
+# /dev/sdb1 and failed, because the systemd drop-in's environment covers the timer but
+# not the command an operator types. The box config may name the target; the gates still
+# decide, so a wrong name in a config file cannot cause damage.
+CFG = os.path.join(TD, "box-config.json")
+
+
+def write_cfg(payload):
+    with open(CFG, "w", encoding="utf-8") as f:
+        f.write(payload)
+
+
+def targets(env_extra=None):
+    env = {"MESHBOX_MIRROR_BOX_CONFIG": CFG}
+    env.update(env_extra or {})
+    r = bash(f'set -u; source "{SCRIPT}"; echo "$DST_DISK|$DST_BOOT_DEV|$DST_ROOT_DEV"', env)
+    return r.stdout.strip(), (r.stdout + r.stderr).strip()
+
+
+write_cfg('{"mirror_dst_disk": "/dev/sda", "mirror_dst_boot": "/dev/sda1",'
+          ' "mirror_dst_root": "/dev/sda2"}')
+out, _ = targets()
+check("t46 the box config may name the target devices (the emergency command needs them)",
+      out == "/dev/sda|/dev/sda1|/dev/sda2", out)
+
+write_cfg('{"mirror_dst_disk": "/dev/sdb"}')
+out, _ = targets()
+check("t46 a configured disk without partitions derives <disk>1 and <disk>2 (disk and "
+      "partitions must never come from different places)",
+      out == "/dev/sdb|/dev/sdb1|/dev/sdb2", out)
+
+write_cfg('{"mirror_dst_disk": "/dev/sda", "mirror_dst_boot": "/dev/sda1",'
+          ' "mirror_dst_root": "/dev/sda2"}')
+out, _ = targets({"MESHBOX_MIRROR_DST_DISK": "/dev/sdz"})
+check("t46 an explicit environment overrides the config completely (the units' layer wins)",
+      out.split("|")[0] == "/dev/sdz" and "sda" not in out, out)
+
+write_cfg('{"mirror_dst_disk": "auto", "mirror_dst_boot": 7}')
+out, _ = targets()
+check("t46 a config value that is not a /dev/ name is ignored, not guessed",
+      out == "/dev/sdb|/dev/sdb1|/dev/sdb2", out)
+
+write_cfg('{"mirror_dst_disk": "/dev/sda"')          # truncated JSON
+out, _ = targets()
+check("t46 an unreadable or broken box config does not break the script",
+      out == "/dev/sdb|/dev/sdb1|/dev/sdb2", out)
+
+write_cfg('{"mirror_dst_disk": "/dev/mmcblk0"}')
+r = bash(f'set -u; source "{SCRIPT}"; SRC_ROOT_DEV=/dev/mmcblk0p2 '
+         f'SRC_BOOT_DEV=/dev/mmcblk0p1; collect_facts; run_gates sync; echo rc=$?',
+         {"MESHBOX_MIRROR_BOX_CONFIG": CFG})
+check("t46 naming the live root's disk in a config file still cannot pass the gates",
+      "rc=1" in r.stdout and "gates pass" not in (r.stdout + r.stderr)
+      and (("onto itself" in (r.stdout + r.stderr))          # box with that disk present
+           or "not a block device" in (r.stdout + r.stderr)  # test machine without it
+           or "two-partition layout" in (r.stdout + r.stderr)),
+      (r.stdout + r.stderr)[:300])
 
 print(f"\nF44: {len(PASS)} checks passed")

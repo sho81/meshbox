@@ -89,6 +89,41 @@ E2FSCK=/usr/sbin/e2fsck
 FSCK_FAT=/usr/sbin/fsck.fat
 BOOT_LABEL=${MESHBOX_MIRROR_BOOT_LABEL:-MIRRORBOOT}      # deliberately NOT "bootfs"
 ROOT_LABEL=${MESHBOX_MIRROR_ROOT_LABEL:-rootfs-mirror}   # deliberately NOT "rootfs"
+# The target may also be named by the box's own config file — the same JSON the engine
+# reads. Why: the systemd drop-in covers the timer, but it does not cover the command an
+# operator types by hand, and --verify ("is this mirror bootable?") is exactly that
+# command. Measured 2026-12-06 on a box whose stick is sda: a hand-typed --verify looked
+# for /dev/sdb1 and failed, which is the worst possible moment to learn it.
+#   box-config.json keys:  mirror_dst_disk, mirror_dst_boot, mirror_dst_root
+# An explicit MESHBOX_MIRROR_* environment still wins, so the units and the regression
+# suite keep their behaviour. Configured device names must start with /dev/; anything
+# else is ignored rather than guessed, and a disk without partitions derives <disk>1 and
+# <disk>2, because a disk and its partitions coming from different places is a bug.
+box_target_cfg() {
+    [[ -r $BOX_CONFIG ]] || return 0
+    python3 -c '
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+for key in ("mirror_dst_disk", "mirror_dst_boot", "mirror_dst_root"):
+    v = cfg.get(key)
+    print(v if isinstance(v, str) and v.startswith("/dev/") else "")
+' "$BOX_CONFIG" 2>/dev/null || true
+}
+if ! [[ -v MESHBOX_MIRROR_DST_DISK ]] && ! [[ -v MESHBOX_MIRROR_DST_BOOT ]] \
+        && ! [[ -v MESHBOX_MIRROR_DST_ROOT ]]; then
+    read -r cfg_disk cfg_boot cfg_root <<<"$(box_target_cfg)"
+    if [[ -n ${cfg_disk:-} ]]; then
+        DST_DISK=$cfg_disk
+        DST_BOOT_DEV=${cfg_boot:-${cfg_disk}1}
+        DST_ROOT_DEV=${cfg_root:-${cfg_disk}2}
+    else
+        [[ -n ${cfg_boot:-} ]] && DST_BOOT_DEV=$cfg_boot
+        [[ -n ${cfg_root:-} ]] && DST_ROOT_DEV=$cfg_root
+    fi
+fi
 # The two target PARTUUIDs are normally read from the devices. They can also be given
 # by hand, which is what makes --fixup/--verify testable without root and what lets
 # the same files be repaired while the stick hangs in another machine's card reader.

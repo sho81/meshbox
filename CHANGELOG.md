@@ -61,6 +61,19 @@ engine comments and test file names.
   behind `--yes`; t27 was re-worded from „no parted" to „no partition work outside
   `do_layout`", and t35 now also scans the two new deploy files for hostnames.
 
+- Second finding from the same box, same day: **the target stick can now be named in the
+  box config** (`mirror_dst_disk`/`_boot`/`_root`, documented in
+  `deploy/box-config.example.json`). The reason is an embarrassing one: the target of the
+  second box is `sda`, and the hand-typed emergency command `meshbox-mirror.sh --verify`
+  went looking for `/dev/sdb1` — the systemd drop-in names the stick for the **timer**,
+  but it is not part of the environment of a shell a human opens. `--verify` is the
+  command an emergency reaches for, so the lookup belongs in the script: the box config is
+  read by every caller, an explicit `MESHBOX_MIRROR_*` environment still wins (units and
+  suite unchanged), a configured disk without partitions derives `<disk>1`/`<disk>2` so
+  the three names cannot come from different places, non-`/dev/` values are ignored and a
+  broken config does not break the script. The gates are untouched, so a wrong name in a
+  config file can still not cause a wrong write. Suite **87 → 93 checks** (t46).
+
 - F44 follow-up, found while verifying the first mirror run: **`--verify` and
   `--fixup` now mount the target themselves**. The stick is unmounted by design — and
   in that state both modes answered „target is not mounted" with rc 1, so the one

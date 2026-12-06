@@ -959,6 +959,17 @@ it cannot trust): `deploy/udev-99-meshbox-mirror.rules` hides the two mirror lab
 from the automounter, `deploy/systemd-meshbox-mirror-10-target-disk.conf` names the
 stick once (`MESHBOX_MIRROR_DST_DISK`/`_BOOT`/`_ROOT`) when the system enumerates it
 as something other than `sdb`. The script never guesses a device.
+That drop-in turned out to cover only half of the callers: it applies to the timer, not
+to the command an operator types by hand, and `--verify` — „is this mirror bootable?" —
+is exactly such a command. Measured: on the box where the stick is `sda`, a hand-typed
+`--verify` went looking for `/dev/sdb1` and failed. So the target may also be named in
+**the box's own config file** (`mirror_dst_disk`/`mirror_dst_boot`/`mirror_dst_root`,
+see `deploy/box-config.example.json`), which every caller reads: an explicit
+`MESHBOX_MIRROR_*` environment still wins (the units and the suite keep their
+behaviour), a configured disk without partitions derives `<disk>1`/`<disk>2` so the
+three names can never come from different places, and a value that is not a `/dev/`
+name is ignored. Naming the wrong disk in a config file changes nothing that matters —
+the gates still decide.
 
 **Copy semantics:** `rsync -aHAXx --delete`, **two passes per filesystem** (the
 second closes the change window), `-x` never crosses a filesystem so `/proc`,
@@ -992,13 +1003,16 @@ separately), and anything in RAM. It is also only as fresh as its last run. The
 is set (OTP 28 = `14ea61d8`, bit 28) and the SD keeps priority while present, so
 the mirror cannot break a normal boot, but the restore path itself is untested.
 
-**Tests**: `tests/test-f44.py` — 87 checks, and it drives the **real script**
+**Tests**: `tests/test-f44.py` — 93 checks, and it drives the **real script**
 through `MESHBOX_MIRROR_*` overrides (temp trees, fake `blkid`/`mount`/`rsync`
 shims) rather than a model of it; `--verify`/`--check` are also exercised as real
 sub-commands with stub `mount`/`umount` on PATH. CI runs it as its own step. The
 `--layout` mode is covered by t41–t43 (its own gates, the exact `parted` geometry, and
 the whole-disk write confined to one function behind `--yes`); t44 keeps the operator
-hint pointing at `--layout`, t45 keeps the two helper files in step with the script. The
+hint pointing at `--layout`, t45 keeps the two helper files in step with the script;
+t46 covers where the target devices come from — config-supplied names, environment
+winning over config, `<disk>1`/`<disk>2` derivation, junk values ignored, broken JSON
+survived, and a config naming the live root's disk still refused by the gates. The
 first real run on the box and the numbers it produced are in the ops book, § 4.10
 and the change history there: **9876 s** for the full mirror, **170–282 s** per
 incremental run, boot chain proven (53 files on p1), target left unmounted.
