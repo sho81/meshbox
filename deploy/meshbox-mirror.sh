@@ -34,6 +34,10 @@
 #
 # Modes (all idempotent, all safe to interrupt — the source is only ever read):
 #   --check                    gates + identity facts, writes nothing        rc 0/1
+#   --layout --yes             DESTROY: rewrite the TARGET DISK's partition table
+#                              into the two-partition shape (a virgin stick straight
+#                              out of the packet has one FAT partition, and the Pi
+#                              boot contract needs p1 FAT + p2 Ext4)
 #   --init --yes               DESTROY: wipefs + mkfs the two target parts
 #   --sync                     the mirror run (default when no mode is given)
 #   --fixup                    rewrite cmdline.txt + fstab on the target (mounts it
@@ -41,9 +45,13 @@
 #   --selftest                 print the overridable variables
 #
 # Never here: any shutdown/poweroff/halt verb (F37 policy — the box only ever
-# reboots), any write to a whole disk device, any mount by UUID, and any fstab
-# entry for the target: the mirror must stay unmounted by default, otherwise a sick
-# target can slow down or hang the box's own boot.
+# reboots), any write of data to a whole disk device, any mount by UUID, and any
+# fstab entry for the target: the mirror must stay unmounted by default, otherwise
+# a sick target can slow down or hang the box's own boot. The one exception is
+# --layout, which writes a partition table (not data) to $DST_DISK: it is a separate
+# mode, it needs --yes, it re-runs every gate that keeps the running system out of
+# reach (live root, mounted target, too little room, rescue storm, unsettled boot),
+# and it refuses a disk that already has the two-partition shape.
 
 set -u
 
@@ -72,6 +80,11 @@ SBLK=/usr/sbin/blkid
 MKFS_EXT4=/usr/sbin/mkfs.ext4
 MKFS_FAT=/usr/sbin/mkfs.fat
 WIPEFS=/usr/sbin/wipefs
+PARTED=${MESHBOX_MIRROR_PARTED:-/usr/sbin/parted}
+# The target geometry --layout writes. 8 MiB of loose start, 512 MiB of FAT: the same
+# shape the source card has, so the mirror's PARTUUID-<n> contract holds identically.
+P1_START_MIB=${MESHBOX_MIRROR_P1_START_MIB:-8}
+P1_SIZE_MIB=${MESHBOX_MIRROR_P1_SIZE_MIB:-512}
 E2FSCK=/usr/sbin/e2fsck
 FSCK_FAT=/usr/sbin/fsck.fat
 BOOT_LABEL=${MESHBOX_MIRROR_BOOT_LABEL:-MIRRORBOOT}      # deliberately NOT "bootfs"
@@ -141,6 +154,35 @@ evaluate_gates() {
     return 0
 }
 
+# The --layout gates. Rewriting a partition table is the most destructive thing this
+# script can do, so these are stricter than the sync gates, not a relaxed copy: the
+# target disk must not be the disk the box boots on, must not be mounted anywhere
+# (a desktop auto-mount is enough to fail them — see the udev rule in deploy/), must
+# be big enough for the running system plus headroom plus its own boot partition, and
+# must not already carry the two-partition shape (that case is --init's business, and
+# silently repartitioning a stick that already looks right is how data disappears).
+evaluate_layout_gates() {
+    local root_disk=$1 dst_disk=$2 disk_size=$3 src_used=$4 rescue=$5
+    local uptime_s=${6:-0} mounted=${7:-} shape=${8:-no}
+    local bad=()
+    [[ -n $root_disk && $root_disk != "$dst_disk" ]] \
+        || bad+=("the live root sits on $dst_disk — that disk is not a mirror target")
+    [[ $shape != yes ]] \
+        || bad+=("$DST_DISK already has $DST_BOOT_DEV/$DST_ROOT_DEV — layout done, --init --yes is the step you want")
+    [[ -z $mounted ]] \
+        || bad+=("$dst_disk is mounted at $mounted — unmount it first (udisksctl unmount -b <partition>); the mirror mounts the target itself")
+    (( disk_size > src_used + (HEADROOM_MB + P1_SIZE_MIB) * 1024 * 1024 )) \
+        || bad+=("$dst_disk (${disk_size} B) cannot hold ${src_used} B plus ${HEADROOM_MB} MB headroom and a ${P1_SIZE_MIB} MiB boot partition")
+    [[ $rescue != yes ]] || bad+=("rescue lock present (F39 boot storm) — no layout work while the box is in a storm")
+    (( uptime_s >= MIN_UPTIME_S )) \
+        || bad+=("uptime ${uptime_s}s < ${MIN_UPTIME_S}s — the box has not settled yet")
+    if ((${#bad[@]})); then
+        printf 'layout: refuse: %s\n' "${bad[@]}" >&2
+        return 1
+    fi
+    return 0
+}
+
 collect_facts() {
     SRC_ROOT_UUID=$(uuid_of "$SRC_ROOT_DEV")
     DST_ROOT_UUID=$(uuid_of "$DST_ROOT_DEV")
@@ -157,6 +199,7 @@ collect_facts() {
     RESCUE=no; [[ -e $RESCUE_LOCK ]] && RESCUE=yes
     UPTIME_S=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
     DST_ROOT_SIZE=$(size_of "$DST_ROOT_DEV")
+    DST_DISK_SIZE=$(size_of "$DST_DISK")
     # the target must be unmounted while we look at it: a stale mount from an earlier
     # interrupted run would make rsync write through a mount we do not control
     DST_MOUNTED=$(findmnt -n -o TARGET "$DST_ROOT_DEV" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
@@ -169,8 +212,19 @@ run_gates() {
     local mode=${1:-sync}
     collect_facts
     [[ -b $DST_DISK ]] || { note "$DST_DISK is not a block device (stick unplugged?)"; return 1; }
+    if [[ $mode == layout ]]; then
+        local shape=no mnt="" p t
+        [[ -b $DST_BOOT_DEV && -b $DST_ROOT_DEV ]] && shape=yes
+        for p in $(lsblk -n -o NAME "$DST_DISK" 2>/dev/null); do
+            t=$(findmnt -n -o TARGET "/dev/$p" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+            [[ -n $t ]] && mnt+="/dev/$p:$t,"
+        done
+        evaluate_layout_gates "$ROOT_DISK" "$DST_DISK_NAME" "${DST_DISK_SIZE:-0}" \
+            "${SRC_USED:-0}" "$RESCUE" "$UPTIME_S" "${mnt%,}" "$shape" || return 1
+        return 0
+    fi
     [[ -b $DST_BOOT_DEV && -b $DST_ROOT_DEV ]] \
-        || { note "$DST_DISK has no $DST_BOOT_DEV/$DST_ROOT_DEV - the two-partition layout is missing"; return 1; }
+        || { note "$DST_DISK has no $DST_BOOT_DEV/$DST_ROOT_DEV - the two-partition layout is missing (meshbox-mirror.sh --layout --yes creates it; that destroys the stick)"; return 1; }
     evaluate_gates "$ROOT_SRC" "$DST_DISK_NAME" "$ROOT_DISK" "${DST_ROOT_SIZE:-0}" \
         "${SRC_USED:-0}" "$SRC_ROOT_UUID" "$DST_ROOT_UUID" "$SRC_BOOT_ID" \
         "$DST_BOOT_ID" "$DST_BOOT_FS" "$DST_ROOT_FS" "$RESCUE" "$UPTIME_S" \
@@ -414,6 +468,22 @@ fsck_both() {
     note "fsck root rc=$FSCK_ROOT_RC boot rc=$FSCK_BOOT_RC (detail in $LOG_DIR)"
 }
 
+do_layout() {
+    [[ $YES -eq 1 ]] || { note "--layout rewrites the partition table of $DST_DISK: add --yes to confirm the stick is disposable"; return 2; }
+    local p1_end=$(( P1_START_MIB + P1_SIZE_MIB ))
+    "$PARTED" -s "$DST_DISK" -- mklabel msdos \
+        mkpart primary fat32 "${P1_START_MIB}MiB" "${p1_end}MiB" \
+        set 1 lba on \
+        mkpart primary "${p1_end}MiB" "100%" || { note "parted failed on $DST_DISK"; return 1; }
+    partprobe "$DST_DISK" 2>/dev/null || true
+    if command -v udevadm >/dev/null 2>&1; then
+        timeout 15 udevadm settle 2>/dev/null || true
+    fi
+    note "partition table on $DST_DISK: p1 fat32 ${P1_SIZE_MIB} MiB (lba) at ${P1_START_MIB} MiB, p2 to the end"
+    note "next: --init --yes builds the file systems with fresh IDs, then --sync copies"
+    return 0
+}
+
 do_init() {
     [[ $YES -eq 1 ]] || { note "--init destroys everything on $DST_BOOT_DEV/$DST_ROOT_DEV: add --yes"; return 2; }
     "$WIPEFS" -a "$DST_BOOT_DEV" "$DST_ROOT_DEV" || { note "wipefs failed"; return 1; }
@@ -487,6 +557,7 @@ while (($#)); do
     case $1 in
         --check) MODE=check; shift ;;
         --init) MODE=init; shift ;;
+        --layout) MODE=layout; shift ;;
         --sync) MODE=sync; shift ;;
         --fixup) MODE=fixup; shift ;;
         --verify) MODE=verify; shift ;;
@@ -495,12 +566,13 @@ while (($#)); do
             grep -o 'MESHBOX_MIRROR_[A-Z][A-Z_]*' "${BASH_SOURCE[0]:-$0}" \
                 | sort -u | sed 's/^/override: /'
             cat <<'SELFTEST'
-usage: meshbox-mirror.sh [--check] [--init --yes] [--sync] [--fixup] [--verify]
+usage: meshbox-mirror.sh [--check] [--layout --yes] [--init --yes] [--sync]
+                         [--fixup] [--verify]
 All devices, mount points, labels and thresholds are MESHBOX_MIRROR_* overridable so
 tests/test-f44.py can drive this real script against temp trees without root.
 SELFTEST
             exit 0 ;;
-        *) echo "usage: ${0##*/} [--check|--init --yes|--sync|--fixup|--verify]" >&2; exit 2 ;;
+        *) echo "usage: ${0##*/} [--check|--layout --yes|--init --yes|--sync|--fixup|--verify]" >&2; exit 2 ;;
     esac
 done
 
@@ -511,6 +583,7 @@ fi
 case $MODE in
     check) collect_facts; show_facts; manifest_age_note
            run_gates check && note "all gates pass"; exit $? ;;
+    layout) run_gates layout || { show_facts; exit 1; }; do_layout; exit $? ;;
     init)  run_gates init || { collect_facts; show_facts; exit 1; }; do_init; exit $? ;;
     fixup) collect_facts; mount_it_needed || exit 1; fixup; exit $? ;;
     verify) collect_facts; mount_it_needed || exit 1; verify_chain; exit $? ;;

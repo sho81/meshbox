@@ -61,7 +61,9 @@ piups-log-relay.py       tails the RAM debug log, writes a compact forensic copy
 tools/                   small helper scripts (meshcli console wrappers, apt update, temps)
 deploy/                  systemd units, nginx snippet, crontab, tmpfiles, logrotate, fstab,
                          piupsmonitor.conf, node-name map example, and the bootable-mirror
-                         script + units for the second USB stick (F44)
+                         script + units for the second USB stick (F44), plus the udev rule and the
+                          target-disk drop-in a desktop box needs to keep the
+                          automounter off the mirror stick
 web/index.html           the landing page embedding neighbors.html
 tests/                   dependency-free test suites (synthetic fixtures, no hardware needed)
 requirements.txt         venv top-level pins (meshcore-cli, esptool; engine needs pyserial)

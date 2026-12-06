@@ -1,0 +1,23 @@
+# F44 — the mirror stick must never be grabbed by a desktop session.
+#
+# The mirror mounts $DST_BOOT_DEV/$DST_ROOT_DEV itself, for the seconds it needs, and
+# refuses to run at all while the target is mounted anywhere (gate in run_gates): a
+# mount it did not make is a mount it cannot trust. On a box with a graphical session
+# that refusal would fire every week, because udisks2 automounts every vfat/ext4
+# partition it sees. Hiding the two mirror labels from udisks2 keeps the automounter
+# away from the mirror without disabling it for real media.
+#
+# Matching on the label is safe here: the labels are chosen deliberately to be unlike
+# the system's own ("MIRRORBOOT"/"rootfs-mirror", never "bootfs"/"rootfs"), and they
+# are exactly what --init writes with mkfs. If you change BOOT_LABEL/ROOT_LABEL in
+# /usr/local/bin/meshbox-mirror.sh, change them here too — tests/test-f44.py t45
+# compares the two files and fails on drift.
+#
+# Install:
+#     sudo cp deploy/udev-99-meshbox-mirror.rules /etc/udev/rules.d/99-meshbox-mirror.rules
+#     sudo udevadm control --reload && sudo udevadm trigger
+# A stick that is already mounted needs one unmount (udisksctl unmount -b /dev/sdX1)
+# or a replug before the rule takes effect on it.
+
+ENV{ID_FS_LABEL}=="MIRRORBOOT", ENV{UDISKS_IGNORE}="1"
+ENV{ID_FS_LABEL}=="rootfs-mirror", ENV{UDISKS_IGNORE}="1"

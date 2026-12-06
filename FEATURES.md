@@ -917,11 +917,14 @@ rewrites the target's `cmdline.txt` (`root=PARTUUID=…-02`) and the target's
 check. Swap needs no partition (`Mechanism=zram`).
 
 **Modes** — all idempotent, all safe to interrupt, the source is only ever read:
-`--check` (gates + identity facts, writes nothing), `--init --yes` (destroy:
-`wipefs` + `mkfs.fat` + `mkfs.ext4`, partition table untouched), `--sync` (the
-mirror run), `--fixup` (re-target the two boot files inside the mounted trees),
-`--verify` (prove the boot chain inside the mounted trees — both also useful with
-the stick in another machine), `--selftest` (print the override surface).
+`--check` (gates + identity facts, writes nothing), `--layout --yes` (destroy: rewrite
+the **target disk's** partition table into the two-partition shape — the one place a
+whole disk is written, and only for a stick that is not the running system's disk, is
+not mounted, and is big enough), `--init --yes` (destroy: `wipefs` + `mkfs.fat` +
+`mkfs.ext4`, partition table untouched), `--sync` (the mirror run), `--fixup`
+(re-target the two boot files inside the mounted trees), `--verify` (prove the boot
+chain inside the mounted trees — both also useful with the stick in another machine),
+`--selftest` (print the override surface).
 
 **Gates** (each one is a check in the suite): target disk exists and has the
 two-partition layout; the **live root is not on the target disk**; `sdb2` is
@@ -934,6 +937,28 @@ F39 rescue lock exists, while `apt`/`dpkg` is busy, or while uptime < 10 min;
 fstab entry** for the target, because a sick stick must not slow or hang the
 box's own boot; no `shutdown`/`poweroff`/`halt` anywhere (F37 policy — the
 `test-f37` scan covers this file too).
+
+**A stick straight out of the packet is not a mirror target (measured 2026-12-06):**
+a new 58.6 GB stick arrives as **one** big FAT partition — fine for holding a BIOS
+file, useless as a mirror, because the boot contract needs p1 FAT as partition
+**number 1** (`PARTUUID = <signature>-<number>`) plus p2 Ext4. `--layout --yes` writes
+that shape: msdos, p1 fat32 512 MiB with the `lba` flag starting at 8 MiB, p2 to the
+end — the geometry of the source card, so the mirror's `-01`/`-02` contract holds
+identically. Its gates are stricter than the sync gates, not a relaxed copy: the disk
+must not carry the live root, must not be mounted anywhere (a desktop automount is
+enough to fail them), must be big enough for source + headroom + p1, no rescue lock,
+uptime settled — and it **refuses a disk that already has the two-partition shape**,
+because silently repartitioning a target that already looks right is how data
+disappears; that case is `--init`'s business. A stick holding someone's files is
+checked before any of this: copy it off, hash it, then let the gates have it.
+
+A box with a graphical session needs two helper files, because udisks2 automounts
+every partition it finds and the sync gate refuses a mounted target (rightly: the
+mirror mounts and unmounts the target itself, and a mount it did not make is a mount
+it cannot trust): `deploy/udev-99-meshbox-mirror.rules` hides the two mirror labels
+from the automounter, `deploy/systemd-meshbox-mirror-10-target-disk.conf` names the
+stick once (`MESHBOX_MIRROR_DST_DISK`/`_BOOT`/`_ROOT`) when the system enumerates it
+as something other than `sdb`. The script never guesses a device.
 
 **Copy semantics:** `rsync -aHAXx --delete`, **two passes per filesystem** (the
 second closes the change window), `-x` never crosses a filesystem so `/proc`,
@@ -967,10 +992,13 @@ separately), and anything in RAM. It is also only as fresh as its last run. The
 is set (OTP 28 = `14ea61d8`, bit 28) and the SD keeps priority while present, so
 the mirror cannot break a normal boot, but the restore path itself is untested.
 
-**Tests**: `tests/test-f44.py` — 67 checks, and it drives the **real script**
+**Tests**: `tests/test-f44.py` — 87 checks, and it drives the **real script**
 through `MESHBOX_MIRROR_*` overrides (temp trees, fake `blkid`/`mount`/`rsync`
 shims) rather than a model of it; `--verify`/`--check` are also exercised as real
 sub-commands with stub `mount`/`umount` on PATH. CI runs it as its own step. The
+`--layout` mode is covered by t41–t43 (its own gates, the exact `parted` geometry, and
+the whole-disk write confined to one function behind `--yes`); t44 keeps the operator
+hint pointing at `--layout`, t45 keeps the two helper files in step with the script. The
 first real run on the box and the numbers it produced are in the ops book, § 4.10
 and the change history there: **9876 s** for the full mirror, **170–282 s** per
 incremental run, boot chain proven (53 files on p1), target left unmounted.

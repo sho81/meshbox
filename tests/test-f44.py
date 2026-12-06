@@ -48,6 +48,15 @@ functions, then runs its real rewrite code against temp trees.
   t38  --verify/--fixup mount the unmounted stick themselves, and clean up again
   t39  --check reports the age of the last run (a stale mirror is the real risk)
   t40  every manifest value read from the environment is exported (no silent null)
+  t41  --layout gates: only a virgin, unmounted, big-enough stick that is not the
+       running system's own disk may be repartitioned
+  t42  --layout needs --yes and writes exactly the two-partition geometry
+       (p1 fat32 + lba flag, p2 to the end) to $DST_DISK and nothing else
+  t43  the partition-table rewrite stays inside do_layout: no sfdisk/fdisk, and
+       parted never sees a partition device
+  t44  a stick without the two-partition shape is refused with the --layout hint
+  t45  the udev rule and the target-disk drop-in stay in step with the script
+       (same labels, one device letter, no partition work in a helper file)
 """
 
 import hashlib
@@ -429,8 +438,8 @@ check("t27 nothing is ever mounted by UUID or by-uuid path (that is how the two 
       "by-uuid" not in SCRIPT_CODE and not re.search(r"mount\s+-U\b", SCRIPT_CODE)
       and 'mount "$DST' in SCRIPT_CODE, "")
 check("t27 no partition-table rewrite in the sync path (the PARTUUIDs must stay stable)",
-      "sfdisk" not in SCRIPT_CODE and "parted" not in SCRIPT_CODE
-      and "fdisk" not in SCRIPT_CODE, "")
+      "sfdisk" not in SCRIPT_CODE and "fdisk" not in SCRIPT_CODE
+      and "mklabel" not in SCRIPT_CODE.split("do_layout()")[0], "")
 
 FORBIDDEN = ("poweroff", "halt", "shutdown")
 offenders = []
@@ -489,7 +498,9 @@ check("t34 CI runs this suite", "test-f44.py" in wf, "")
 
 # ------------------------------------------------------------------- privacy (public repo)
 suspect = re.compile(r"\b(192\.168\.|10\.\d|172\.(1[6-9]|2\d|3[01])\.|44\.\d+\.\d+\.\d+)\b")
-new_files = [SCRIPT, SERVICE, TIMER, os.path.join(HERE, "test-f44.py")]
+new_files = [SCRIPT, SERVICE, TIMER, os.path.join(HERE, "test-f44.py"),
+             os.path.join(ROOT, "deploy", "udev-99-meshbox-mirror.rules"),
+             os.path.join(ROOT, "deploy", "systemd-meshbox-mirror-10-target-disk.conf")]
 bad = []
 for p in new_files:
     for n, line in enumerate(text_of(p).splitlines(), 1):
@@ -498,6 +509,8 @@ for p in new_files:
         for mac in re.findall(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", line):
             if not mac.lower().startswith("02:"):
                 bad.append(f"{os.path.basename(p)}:{n}: MAC {mac}")
+        for host in re.findall(r"\braspi[-\w]*\b", line):
+            bad.append(f"{os.path.basename(p)}:{n}: hostname {host}")
 check("t35 no site addressing in the F44 artifacts (the repo is public)",
       not bad, " | ".join(bad[:6]))
 
@@ -596,5 +609,146 @@ unexported = sorted(v for v in manifest_env if v not in exports.split())
 check("t40 every manifest value the script reads from env is actually exported",
       not unexported and {"MIRROR_DURATIONS", "PKG_COUNT"} <= manifest_env,
       f"unexported={unexported} env_reads={sorted(manifest_env)}")
+
+# ------------------------------------------------------------------ --layout gates
+# A virgin stick arrives with one big FAT partition (measured 2026-12-06: a 58.6 GB
+# stick, single msdos partition, auto-mounted by the desktop). --sync cannot use that:
+# the boot contract needs p1 FAT + p2 Ext4, and PARTUUID is <signature>-<number>, so
+# p1 must be partition number 1. --layout creates the shape, and it is the only mode
+# allowed to touch a whole disk.
+def layout_gates(*args, env_extra=None):
+    arglist = " ".join('"%s"' % a for a in args)
+    r = bash(f'set -u; source "{SCRIPT}"; SRC_ROOT_DEV=/dev/mmcblk0p2 '
+             f'SRC_BOOT_DEV=/dev/mmcblk0p1 DST_DISK=/dev/sda DST_BOOT_DEV=/dev/sda1 '
+             f'DST_ROOT_DEV=/dev/sda2; evaluate_layout_gates {arglist}', env_extra)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+GOOD_LAYOUT = ["mmcblk0", "sda", "60035674112", "14536962048", "no", "3600", "", "no"]
+rc, out = layout_gates(*GOOD_LAYOUT)
+check("t41 a virgin stick, unmounted and big enough, passes the layout gates",
+      rc == 0, out)
+
+bad = list(GOOD_LAYOUT)
+bad[0] = "sda"                                     # the box's own root disk
+rc, out = layout_gates(*bad)
+check("t41 the disk carrying the live root is never a layout target",
+      rc != 0 and "not a mirror target" in out, out)
+
+bad = list(GOOD_LAYOUT)
+bad[7] = "yes"                                     # shape already there
+rc, out = layout_gates(*bad)
+check("t41 a stick that already has the shape is sent to --init, not repartitioned",
+      rc != 0 and "--init" in out, out)
+
+bad = list(GOOD_LAYOUT)
+bad[6] = "/dev/sda1:/media/BIOS"                   # desktop auto-mount
+rc, out = layout_gates(*bad)
+check("t41 an automounted stick is refused — the mirror mounts the target itself",
+      rc != 0 and "unmount it first" in out, out)
+
+bad = list(GOOD_LAYOUT)
+bad[2] = "16000000000"                             # used + headroom + boot p1 > disk
+rc, out = layout_gates(*bad)
+check("t41 a stick too small for source + headroom + boot partition is refused",
+      rc != 0 and "cannot hold" in out, out)
+
+bad = list(GOOD_LAYOUT)
+bad[4] = "yes"                                     # F39 rescue storm
+rc, out = layout_gates(*bad)
+check("t41 no layout work while a boot storm has the box in rescue",
+      rc != 0 and "rescue lock" in out, out)
+
+bad = list(GOOD_LAYOUT)
+bad[5] = "120"                                     # box has not settled
+rc, out = layout_gates(*bad)
+check("t41 layout waits for the box to settle, like every other mode",
+      rc != 0 and "has not settled" in out, out)
+
+rc, out = layout_gates(*GOOD_LAYOUT[:2], "17000000000", *GOOD_LAYOUT[3:])
+check("t41 the geometry is overridable and the size gate follows the override",
+      rc == 0 and layout_gates(*GOOD_LAYOUT[:2], "17000000000", *GOOD_LAYOUT[3:],
+                               env_extra={"MESHBOX_MIRROR_P1_SIZE_MIB": "2048"})[1].count("cannot hold") == 1,
+      out)
+
+# ------------------------------------------------- --layout actually writes that shape
+FAKE = os.path.join(TD, "fake-parted")
+LOG = os.path.join(TD, "parted-args")
+with open(FAKE, "w") as f:
+    f.write('#!/bin/sh\n')
+    f.write('printf "%s\\n" "$*" >> "' + LOG + '"\n')
+os.chmod(FAKE, 0o755)
+
+r = bash(f'set -u; source "{SCRIPT}"; DST_DISK=/dev/sda MODE=layout YES=0; do_layout; echo rc=$?')
+check("t42 --layout without --yes is a refusal (rc 2), nothing is written",
+      r.returncode == 0 and "rc=2" in r.stdout and "add --yes" in (r.stdout + r.stderr)
+      and not os.path.exists(LOG),
+      r.stdout + r.stderr)
+
+r = bash(f'set -u; source "{SCRIPT}"; DST_DISK=/dev/sda MODE=layout YES=1 PARTED="{FAKE}"; '
+         f'do_layout; echo rc=$?')
+args_txt = text_of(LOG)
+lines = [ln for ln in args_txt.splitlines() if ln.strip()]
+check("t42 --layout --yes calls parted once, on $DST_DISK, with -- before the sub-commands",
+      r.returncode == 0 and "rc=0" in r.stdout and len(lines) == 1
+      and lines[0].startswith("-s /dev/sda -- "),
+      r.stdout + r.stderr + " | " + args_txt)
+joined = lines[0] if lines else ""
+check("t42 the geometry is the boot contract: msdos, p1 fat32 with the lba flag, p2 to the end",
+      "mklabel msdos" in joined and "mkpart primary fat32 8MiB 520MiB" in joined
+      and "set 1 lba on" in joined and "mkpart primary 520MiB 100%" in joined,
+      joined)
+
+r = bash(f'set -u; source "{SCRIPT}"; P1_START_MIB=16 P1_SIZE_MIB=1024 DST_DISK=/dev/sda '
+         f'MODE=layout YES=1 PARTED="{FAKE}"; do_layout')
+joined2 = (text_of(LOG).splitlines() or [""])[-1]
+check("t42 the geometry comes from the overrides, not from a hard-coded string",
+      "mkpart primary fat32 16MiB 1040MiB" in joined2
+      and "mkpart primary 1040MiB 100%" in joined2, joined2)
+
+# ------------------------------------------------------- where the rewrite may happen
+m = re.search(r"do_layout\(\) \{(.*?)\n\}", SCRIPT_CODE, re.S)
+body = m.group(1) if m else ""
+check("t43 the whole-disk write lives in do_layout only, behind the --yes check",
+      body and "mklabel" in body and body.index('--yes') < body.index("PARTED"),
+      body[:120])
+check("t43 parted never sees a partition device (only $DST_DISK)",
+      not re.search(r'"\$DST_(BOOT|ROOT)_DEV"', body)
+      and not re.search(r"(parted|mklabel)[^\n]*/dev/[a-z]+[0-9]", SCRIPT_CODE), "")
+check("t43 the layout mode is wired into the CLI and its gates",
+      "--layout) MODE=layout" in SCRIPT_CODE
+      and "layout) run_gates layout" in SCRIPT_CODE
+      and "evaluate_layout_gates" in SCRIPT_CODE, "")
+
+r = bash(f'set -u; source "{SCRIPT}"; DST_DISK=/dev/sdz DST_BOOT_DEV=/dev/sdz1 '
+         f'DST_ROOT_DEV=/dev/sdz2 MODE=sync; run_gates sync; echo rc=$?')
+out = (r.stdout + r.stderr)
+hint = re.search(r'two-partition layout is missing[^\n]*', SCRIPT_CODE)
+check("t44 a stick that is not there is refused, and a stick without the shape is told "
+      "to use --layout (an operator on the box must be pointed at the way forward)",
+      "rc=1" in out and "not a block device" in out
+      and bool(hint) and "--layout" in hint.group(0) and "--yes" in hint.group(0),
+      out[:300] + " | " + (hint.group(0) if hint else "no hint"))
+
+# ------------------------------------------------- the two files that keep the stick free
+# A mirror that cannot run because a desktop grabbed the stick is the failure mode this
+# pair exists for; the pair only works while both files name the same labels/devices.
+UDEV_RULE = text_of(os.path.join(ROOT, "deploy", "udev-99-meshbox-mirror.rules"))
+DROPIN = text_of(os.path.join(ROOT, "deploy", "systemd-meshbox-mirror-10-target-disk.conf"))
+labels = dict(re.findall(r'^(BOOT_LABEL|ROOT_LABEL)=\$\{[A-Z_]+:-(\S+)\}', SCRIPT_CODE, re.M))
+rule_labels = set(re.findall(r'ENV\{ID_FS_LABEL\}=="([^"]+)"', UDEV_RULE))
+check("t45 the udev rule hides exactly the labels --init writes (no silent label drift)",
+      len(labels) == 2 and rule_labels == set(labels.values())
+      and 'UDISKS_IGNORE}="1"' in UDEV_RULE,
+      f"script={labels} rule={sorted(rule_labels)}")
+disk_vars = dict(re.findall(r"Environment=(MESHBOX_MIRROR_DST_\w+)=(\S+)", DROPIN))
+check("t45 the target-disk drop-in names disk, boot and root together, one letter",
+      {"MESHBOX_MIRROR_DST_DISK", "MESHBOX_MIRROR_DST_BOOT", "MESHBOX_MIRROR_DST_ROOT"}
+      <= set(disk_vars)
+      and len({re.sub(r"\d+$", "", v) for v in disk_vars.values()}) == 1,
+      str(disk_vars))
+check("t45 the pair stays a helper: no partition table work and no automount of the root",
+      "mklabel" not in DROPIN and "fstab" not in UDEV_RULE.split("Install:")[-1]
+      and "/var/log" not in DROPIN, "")
 
 print(f"\nF44: {len(PASS)} checks passed")

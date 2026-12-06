@@ -39,6 +39,28 @@ engine comments and test file names.
   after the fix: incremental run 214 s, `packages_installed: 1679`, `ok: true`,
   fsck `root=0 boot=0`, target left unmounted.
 
+- F44 grew **`--layout --yes`**, because the stick chosen as the second box's mirror
+  target is a virgin one: 58.6 GB, **one** FAT partition, holding a single 33 MB
+  mainboard BIOS file. `--sync` cannot use that shape — the boot contract needs p1 FAT
+  as partition **number 1** plus p2 Ext4 — and the script deliberately never touches a
+  partition table, so the tool could describe the problem but not fix it. `--layout`
+  writes the source card's geometry (msdos, p1 fat32 512 MiB with the `lba` flag at
+  8 MiB, p2 to the end) behind its own gate set, stricter than the sync gates: never
+  the disk carrying the live root, never a mounted disk (a desktop automount fails it),
+  big enough for source + headroom + p1, no rescue lock, uptime settled, and it
+  **refuses a disk that already has the two-partition shape** — that is `--init`'s
+  case, and silently repartitioning a target that looks right is how data disappears.
+  The BIOS file was copied off and hashed first (identical sha256 in the copy). Two
+  helper files come with it for a box with a graphical session:
+  `deploy/udev-99-meshbox-mirror.rules` (hide `MIRRORBOOT`/`rootfs-mirror` from
+  udisks2 — otherwise the automounter grabs the stick and the sync gate rightly
+  refuses it every week) and `deploy/systemd-meshbox-mirror-10-target-disk.conf`
+  (name the stick once when it is not enumerated as `sdb`; the script never guesses).
+  Suite: t41–t45, **68 → 87 checks**, including the exact `parted` argv recorded
+  through a fake binary and a check that the whole-disk write stays inside one function
+  behind `--yes`; t27 was re-worded from „no parted" to „no partition work outside
+  `do_layout`", and t35 now also scans the two new deploy files for hostnames.
+
 - F44 follow-up, found while verifying the first mirror run: **`--verify` and
   `--fixup` now mount the target themselves**. The stick is unmounted by design — and
   in that state both modes answered „target is not mounted" with rc 1, so the one
