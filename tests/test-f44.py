@@ -47,6 +47,7 @@ functions, then runs its real rewrite code against temp trees.
   t37  the mirror carries its own reconstruction record (README, block layout, IDs)
   t38  --verify/--fixup mount the unmounted stick themselves, and clean up again
   t39  --check reports the age of the last run (a stale mirror is the real risk)
+  t40  every manifest value read from the environment is exported (no silent null)
 """
 
 import hashlib
@@ -584,5 +585,16 @@ r = bash(f'bash "{SCRIPT}" --check', never_env)
 check("t39 a box that has never been mirrored says so instead of pretending",
       "never been mirrored" in (r.stdout + r.stderr),
       r.stdout[-400:] + r.stderr[-300:])
+
+# t40: every value the manifest reads from the environment must be exported. Found via
+# F47: the dashboard's "Copied" row stayed empty because PKG_COUNT was set but not
+# exported, so the manifest recorded packages_installed: null on every real run.
+joined = re.sub(r"\\\s*\n", " ", SCRIPT_CODE)      # join shell line continuations
+exports = " ".join(re.findall(r"^\s*export\s+(\S[\S ]*)$", joined, re.M))
+manifest_env = set(re.findall(r'env\.get\("([A-Z_]+)"', SCRIPT_CODE))
+unexported = sorted(v for v in manifest_env if v not in exports.split())
+check("t40 every manifest value the script reads from env is actually exported",
+      not unexported and {"MIRROR_DURATIONS", "PKG_COUNT"} <= manifest_env,
+      f"unexported={unexported} env_reads={sorted(manifest_env)}")
 
 print(f"\nF44: {len(PASS)} checks passed")

@@ -471,7 +471,10 @@ do_sync() {
     PKG_COUNT=$(dpkg -l 2>/dev/null | grep -c '^ii')
     MIRROR_DURATIONS=$(printf '{"boot1":%d,"root1":%d,"boot2":%d,"root2":%d,"total":%d}' \
         "$t_boot1" "$t_root1" "$t_boot2" "$t_root2" $((SECONDS-t_all)))
-    export MIRROR_DURATIONS RSYNC_RCS RSYNC_FAILED
+    # write_manifest reads its numbers from the environment — every value set above
+    # has to be exported, or the manifest silently records null (packages_installed
+    # did exactly that until F47 showed the row on the page and it stayed empty).
+    export MIRROR_DURATIONS RSYNC_RCS RSYNC_FAILED PKG_COUNT
     local ok=$FSCK_OK
     (( RSYNC_FAILED )) && ok=0
     write_manifest "$ok" "mirror run, rsync${RSYNC_RCS}, fsck root=$FSCK_ROOT_RC boot=$FSCK_BOOT_RC"
