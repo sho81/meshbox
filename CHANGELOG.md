@@ -4,6 +4,27 @@ Deploy log by date. Feature-by-feature documentation lives in
 [FEATURES.md](FEATURES.md); the F-numbers there are the same IDs you find in
 engine comments and test file names.
 
+## 2026-12-08
+
+- F48 is new: **Kandidaten-Vollsonde — every apt candidate is probed and shows
+  OK/NOK with answer time, plus a manual probe button.** The selector no longer
+  short-circuits: each run touches every candidate in `/etc/meshbox/apt-proxy.conf`,
+  measuring the **HTTP roundtrip** to the cache root (any status counts — acng's 406
+  on `/` is the signature; "OK" now means the cache *service* answers over that path)
+  and classifying failures as `timeout` / `refused` / `connect`. State goes to
+  **schema 2**: `probes[].latency_ms/http_code/error` on every entry + `probed_utc`;
+  the page renders `…:3142 OK 31 ms` green / `NOK (timeout 3.0 s)` red plus "Probed …
+  ago", and schema-1 records keep "not probed" until a new run lands. Selection stays
+  priority-first — the verdicts diagnose, they never switch the drop-in. New
+  **non-root** loopback service `meshbox-apt-probe.service` (DynamicUser, port 8091)
+  behind `POST /apt-probe`: single-flight (409) + 60 s cooldown (429), only the dry
+  `--json` mode (t30 scans the artifacts for the words it must not contain), result
+  sidecar `/run/meshbox/apt-probe-manual.json` kept apart from the selection book,
+  every press journalled and tagged once into the cron-ok line. Button rendered only
+  where the candidate file exists — the cache host (raspi-sdr) stays button-free.
+  Suite `tests/test-f41.py` 71 → **96 checks** (t25–t31, incl. a live run of the real
+  service); `MESHBOX_VERSION` → **1.48.0**.
+
 ## 2026-12-06
 
 - F47 is new: **the backup mirror gets its own block on the page.** The F44

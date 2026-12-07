@@ -15,13 +15,27 @@
 #
 # Usage (as root, INSIDE the maintenance window, before `apt-get update`):
 #   meshbox-apt-proxy-select.sh                     probe + write + record  (rc 1 = nobody home)
-#   meshbox-apt-proxy-select.sh --print             probe and print only, touch nothing
+#   meshbox-apt-proxy-select.sh --print             probe all, print only, touch nothing
+#   meshbox-apt-proxy-select.sh --json              probe all, one JSON object on stdout,
+#                                                   touch nothing (the F48 page button)
 #   meshbox-apt-proxy-select.sh --note-index        after the update: record how fresh
 #                                                   the fetched index is (no probing)
 #   meshbox-apt-proxy-select.sh --cache-disk 42000  record the cache host's free MB
 #
 # Never a timer, never a unit: the radio link is loaded only when an update is
 # intended, and the reboot policy (F37) stays the only thing that restarts the box.
+# The F48 button runs --json as a NON-root service user: probing is outbound
+# TCP+HTTP only and both dry modes write no file, so nothing here needs root
+# unless it actually writes the drop-in or the state record.
+#
+# F48 (2026-12-07, plan DK0MAV-Kandidaten-Vollsonde-Plan-F48.md): the probe loop
+# no longer short-circuits at the first reachable candidate — every candidate is
+# probed each run, so "ok · not probed" is gone from the page and a dead radio
+# path is visible before the window needs it. Each probe carries latency_ms
+# (HTTP roundtrip to the cache root; ANY HTTP status counts, apt-cacher-ng's 406
+# on '/' is the normal answer) and an error class (timeout/refused/connect/
+# "no http response"). Selection semantics are unchanged: first reachable
+# candidate in list order still wins the drop-in.
 #
 # Tools: bash builtins + timeout + python3 — the box has bash, python3, curl, rsync
 # but NO nc, no jq and no tc. `--cache-disk' takes a number the operator read on the
@@ -38,22 +52,23 @@ LISTS=${MESHBOX_APT_LISTS:-/var/lib/apt/lists}
 PROBE_TIMEOUT=${MESHBOX_APT_PROBE_TIMEOUT:-3}
 CACHE_HOST=${MESHBOX_APT_CACHE_HOST:-cache host}
 
-DRY_RUN=0 WANT_INDEX=0 CACHE_DISK=''
+DRY_RUN=0 JSON_OUT=0 WANT_INDEX=0 CACHE_DISK=''
 while (( $# )); do
     case $1 in
         --print) DRY_RUN=1; shift ;;
+        --json)  DRY_RUN=1; JSON_OUT=1; shift ;;
         --note-index) WANT_INDEX=1; shift ;;
         --cache-disk) CACHE_DISK=${2:-}; shift 2 ;;
         --selftest)
             cat <<'SELFTEST'
 usage: MESHBOX_APT_CANDIDATES=<list> [MESHBOX_APT_STATE=<file>] \
        [MESHBOX_APT_DROPIN=<file>] [MESHBOX_APT_LISTS=<dir>] \
-       meshbox-apt-proxy-select.sh [--print] [--note-index] [--cache-disk MB]
+       meshbox-apt-proxy-select.sh [--print] [--json] [--note-index] [--cache-disk MB]
 All paths are overridable by design: the regression suite (tests/test-f41.py) runs
 this real script against unreachable and locally-listening candidates, without root.
 SELFTEST
             exit 0 ;;
-        *) echo "usage: ${0##*/} [--print] [--note-index] [--cache-disk MB]" >&2; exit 2 ;;
+        *) echo "usage: ${0##*/} [--print] [--json] [--note-index] [--cache-disk MB]" >&2; exit 2 ;;
     esac
 done
 
@@ -130,6 +145,7 @@ if reachable != KEEP:
     st["reachable"] = json.loads(reachable)
 if probes != KEEP:
     st["probes"] = json.loads(probes)
+    st["probed_utc"] = stamp     # F48: how old the probe facts are is its own truth
 if index != KEEP:
     st["index_date"] = json.loads(index)
     st["index_stamped_utc"] = stamp
@@ -139,7 +155,7 @@ if cache_free != KEEP:
 if st.get("selected") and reachable != 'false':
     st["selected_utc"] = stamp
 
-st["schema"] = 1
+st["schema"] = 2                 # F48: probes[] now always carries latency_ms/error
 st["cache_host"] = cache_host
 st["candidates_file"] = cands
 st["probe_timeout_s"] = int(probe_timeout)
@@ -215,19 +231,60 @@ if (( ${#CH[@]} == 0 )); then
     exit 2
 fi
 
-# --- probe --------------------------------------------------------------------
-probe() {         # one candidate, hard-stopped after PROBE_TIMEOUT seconds
-    local rc
-    ( timeout --preserve-status "$PROBE_TIMEOUT" bash -c \
-        'exec 9<>/dev/tcp/"$1"/"$2"' _ "$1" "$2" ) 2>/dev/null
-    rc=$?
-    if (( rc == 127 )); then          # bash without compile-in /dev/tcp support
-        ( timeout --preserve-status "$PROBE_TIMEOUT" bash -c \
-            'python3 -c "import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 3)" "$1" "$2"' \
-            _ "$1" "$2" ) 2>/dev/null
-        rc=$?
+# --- probe (F48: full probe, HTTP roundtrip, latency + error class) -----------
+# One python3 probe per candidate, hard-stopped by `timeout' one second after
+# the budget. It opens the TCP port AND speaks a minimal HTTP GET / against it:
+# any HTTP status line counts as reachable (apt-cacher-ng answers 406 on the
+# bare root — the daemon is exactly what the drop-in will later lean on), and
+# a port that answers but never speaks HTTP is still reachable (apt does its
+# own HTTP) but says so. Failed connects carry an error class, because the
+# page has to tell "radio dead" (timeout) from "forward broken" (refused).
+probe_json() {   # $1=host $2=port -> one JSON object on stdout
+    timeout --preserve-status $((PROBE_TIMEOUT + 1)) python3 - "$1" "$2" \
+        "$PROBE_TIMEOUT" <<'PY'
+import json, socket, sys, time
+
+host, port, budget = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
+out = {"host": host, "port": port, "reachable": False,
+       "latency_ms": None, "http_code": None, "error": None}
+t0 = time.monotonic()
+end = t0 + budget
+try:
+    s = socket.create_connection((host, port), max(0.1, end - time.monotonic()))
+except socket.timeout:
+    out["error"] = "timeout"
+except OSError as e:
+    out["error"] = "refused" if getattr(e, "errno", None) == 111 else "connect"
+else:
+    try:
+        s.settimeout(max(0.1, end - time.monotonic()))
+        s.sendall(b"GET / HTTP/1.0\r\nHost: " + host.encode() + b"\r\n\r\n")
+        first = s.recv(128).split(b"\r\n", 1)[0]
+        parts = first.split()
+        if len(parts) >= 2 and parts[0].startswith(b"HTTP/") and parts[1].isdigit():
+            out["reachable"] = True
+            out["http_code"] = int(parts[1])
+        else:
+            out["reachable"], out["error"] = True, "no http response"
+    except OSError:
+        out["reachable"], out["error"] = True, "no http response"
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+out["latency_ms"] = int(round((time.monotonic() - t0) * 1000))
+print(json.dumps(out, separators=(",", ":")))
+PY
+}
+
+PJ=''
+probe() {         # fills global PJ with the probe JSON; rc 0 = reachable
+    PJ=$(probe_json "$1" "$2")
+    if [[ -z $PJ ]]; then       # killed hard (or python died): the honest guess
+        PJ="{\"host\":\"$1\",\"port\":$2,\"reachable\":false,\"latency_ms\":$((PROBE_TIMEOUT * 1000)),\"http_code\":null,\"error\":\"timeout\"}"
     fi
-    return $(( rc == 0 ? 0 : 1 ))
+    [[ $PJ == *'"reachable":true'* ]]
 }
 
 # --- previous selection (what the drop-in still points at when nobody answers) --
@@ -250,19 +307,19 @@ PY
 fi
 
 # --- select -------------------------------------------------------------------
+# F48: NO break — every candidate is probed each run (the point of the feature:
+# the page shows OK/NOK + ms for all of them, radio path included). Selection
+# itself keeps F41 semantics: the first reachable candidate in list order wins.
 sel=-1
 declare -a PROBES=()
 for i in "${!CH[@]}"; do
     if probe "${CH[$i]}" "${CP[$i]}"; then
-        sel=$i
-        PROBES+=("{\"host\":\"${CH[$i]}\",\"port\":${CP[$i]},\"reachable\":true}")
-        for (( j = i + 1; j < ${#CH[@]}; j++ )); do
-            PROBES+=("{\"host\":\"${CH[$j]}\",\"port\":${CP[$j]},\"reachable\":null}")
-        done
-        break
+        [[ $sel -lt 0 ]] && sel=$i
+    else
+        why=$(printf '%s' "$PJ" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p')
+        note "candidate $i (${CH[$i]}:${CP[$i]}) unreachable (${why:-see probe})"
     fi
-    PROBES+=("{\"host\":\"${CH[$i]}\",\"port\":${CP[$i]},\"reachable\":false}")
-    note "candidate $i (${CH[$i]}:${CP[$i]}) unreachable after ${PROBE_TIMEOUT} s"
+    PROBES+=("$PJ")
 done
 
 IFS=,; probes_json=${PROBES[*]:-}; unset IFS
@@ -290,7 +347,39 @@ write_dropin() {
     return 0
 }
 
+# --json output (F48): one machine-readable object, the same fields the state
+# record carries. Values travel as env vars because that survives whatever the
+# JSON contains; python does the assembly (no hand-rolled quoting).
+emit_json() {   # $1=selected json|null $2=host json|null $3=port json|null $4=reachable
+    export MESHBOX_J_SELECTED=$1 MESHBOX_J_HOST=$2 MESHBOX_J_PORT=$3 \
+           MESHBOX_J_REACH=$4 MESHBOX_J_PROBES="[$probes_json]" \
+           MESHBOX_J_INDEX="$index_json" MESHBOX_J_STAMP="$now_iso" \
+           MESHBOX_J_TIMEOUT="$PROBE_TIMEOUT" MESHBOX_J_CANDS="$CANDIDATES" \
+           MESHBOX_J_CACHE="$CACHE_HOST"
+    python3 - <<'PY'
+import json, os
+e = os.environ
+print(json.dumps({
+    "schema": 2,
+    "probed_utc": e["MESHBOX_J_STAMP"],
+    "selected": json.loads(e["MESHBOX_J_SELECTED"]),
+    "host": json.loads(e["MESHBOX_J_HOST"]),
+    "port": json.loads(e["MESHBOX_J_PORT"]),
+    "reachable": e["MESHBOX_J_REACH"] == "true",
+    "probes": json.loads(e["MESHBOX_J_PROBES"]),
+    "index_date": json.loads(e["MESHBOX_J_INDEX"]),
+    "probe_timeout_s": int(e["MESHBOX_J_TIMEOUT"]),
+    "cache_host": e["MESHBOX_J_CACHE"],
+    "candidates_file": e["MESHBOX_J_CANDS"],
+}, indent=2))
+PY
+}
+
 if (( sel >= 0 )); then
+    if (( JSON_OUT )); then
+        emit_json "\"${CH[$sel]}:${CP[$sel]}\"" "\"${CH[$sel]}\"" "${CP[$sel]}" true
+        exit 0
+    fi
     if (( DRY_RUN )); then
         echo "selected ${CH[$sel]}:${CP[$sel]} (candidate $sel of ${#CH[@]}) "
         echo "index date: ${idx:-unknown} — nothing written (--print)"
@@ -304,6 +393,12 @@ if (( sel >= 0 )); then
     exit 0
 fi
 
+if (( JSON_OUT )); then
+    # A manual probe that found nobody says so plainly: no "selected" claim here,
+    # the probes[] array (with its error classes) is the answer the page shows.
+    emit_json null null null false
+    exit 1
+fi
 if (( DRY_RUN )); then
     echo "no candidate reachable — $DROPIN would be left as it is (--print)"
     exit 1

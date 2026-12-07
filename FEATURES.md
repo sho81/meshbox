@@ -1,4 +1,4 @@
-# Feature history (F1–F47)
+# Feature history (F1–F48)
 
 F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -1121,3 +1121,57 @@ colgroup identity + width sum, 8-cell MeshCom rows, JS init columns,
 data-sort placement). Updated: `test-f28` (header/init strings), `test-f30`
 (split-cell markup), `test-f32` (dim fallback replaces plain `-`, header
 rename, init col 2).
+
+## F48 · Kandidaten-Vollsonde: every apt candidate shows OK/NOK + ms — plus a manual probe button — introduced 2026-12-08
+
+F41's selector stopped probing at the first reachable candidate, so as long as the LAN
+cache answered, the page said `ok · not probed` about the Hamnet candidate — a dead
+airOS forward only surfaced in the next window, when it already hurt. F48 turns the
+Candidates row into the honest answer: **every candidate is probed every run**, and each
+verdict carries a latency and, when it fails, a cause.
+
+**What a probe is now (Festlegung B, HTTP roundtrip):** TCP connect **plus** a minimal
+`GET /` against the cache root. *Any* HTTP status counts as reachable — apt-cacher-ng's
+406 on `/` is the normal signature, so "OK" means "the cache service answers over this
+path", not merely "port open". `latency_ms` is measured with `CLOCK_MONOTONIC`; failed
+connects carry an error class: `timeout` (radio path dead?) vs `refused` (forward or
+daemon gone) vs `connect`, plus `no http response` for a port that answers TCP but stays
+mute. Timeout stays 3 s per candidate; the page renders `…:3142 OK 31 ms` green or
+`…:3142 NOK (timeout 3.0 s)` red bold.
+
+**What did NOT change:** selection semantics — first reachable candidate in list order
+still wins the drop-in; the extra verdicts are diagnosis and never switch anything over.
+And still no timer: probing happens in a window run, or under one deliberate click.
+
+**State schema 2:** `probes[]` entries are always `{host, port, reachable, latency_ms,
+http_code, error}` (no more `reachable: null`), and `probed_utc` says how old the probe
+facts are (shown as "Probed 2 d ago" — between windows, staleness is its own truth).
+Schema-1 records keep rendering the old `not probed` until a schema-2 run lands.
+
+**The button (`POST /apt-probe`)** follows the F13/F24/F31 loopback-service pattern but
+is deliberately powerless: `meshbox-apt-probe.service` runs **non-root** (DynamicUser,
+ProtectSystem=strict, private /run/meshbox) on port 8091 and only ever runs the selector
+in its dry `--json` mode — no drop-in write, no apt, no index download. `test-f41.py` t30
+greps the artifacts for exactly the words that must not appear (the F37 `poweroff`
+approach). Single-flight (409 while one probe runs) + **60 s cooldown** (429); every
+press is journalled (`apt-probe manual: …`) and tagged once into the engine's cron-ok
+line (`.apt-probe-manual-seen`), so the audit "who checked the radio path, and what did
+it say" exists in both logs.
+
+**Two books, deliberately separate:** the button's result lands in
+`/run/meshbox/apt-probe-manual.json` (sidecar, gone on reboot — "no manual probe yet"
+then), not in `apt-proxy.json`. The window run remains the authoritative selection
+record; a Sunday probe must not rewrite it. The page shows both lines. The button is
+only rendered where the box really has `/etc/meshbox/apt-proxy.conf` — on the cache host
+itself (raspi-sdr) it would only ever fail, so there it is simply absent.
+
+**Radio cost:** one TCP handshake + one small HTTP request per candidate per
+run/press — a few packets; the cache host's nft rate rule (6/min) bounds it from behind
+anyway. nginx gives the route `proxy_read_timeout 15s` (worst case 2×3 s + slack).
+
+**Tests**: `tests/test-f41.py` 71 → **96 checks**: full probe despite an early winner
+(t10), `--json` dry + parsable (t25/t26), 406-counts-OK against a live stub (t27),
+rendering incl. schema-1 fallback and gated button (t28), once-per-timestamp cron tag
+(t29), powerlessness scan of service+unit (t30), and **t31 runs the real service** with
+env-relocated paths: probe answers, sidecar lands, second press → 429, apt files
+untouched.

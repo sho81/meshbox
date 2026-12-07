@@ -47,6 +47,8 @@ plain `http`, no TLS, because nothing may be encrypted on the Hamnet path and ap
 | `apt-proxy.conf.example` | box:`/etc/meshbox/apt-proxy.conf` | the two candidates, order = priority |
 | `meshbox-apt-proxy-select.sh` | box:`/usr/local/bin/` | probes the list, writes the apt drop-in, records `apt-proxy.json` for the page |
 | `apt.conf.d-99-meshbox-hamcache` | box:`/etc/apt/apt.conf.d/` | starting point the selector overwrites; safe default (no proxy), archives on the USB stick |
+| `meshbox-apt-probe.py` | box:`/usr/local/bin/` | F48 loopback service (port 8091) behind `POST /apt-probe`: runs only the selector's dry `--json`, single-flight + 60 s cooldown, sidecar `/run/meshbox/apt-probe-manual.json` |
+| `meshbox-apt-probe.service` | box:`/etc/systemd/system/` | F48 unit: non-root (DynamicUser), private /run/meshbox, ProtectSystem=strict — the endpoint that probes may not be able to do anything else |
 
 Since F42 the page shows this block directly under the `Operating system` block, and the
 block carries a `Maintenance window` row: the configured slot (same one the reboot
@@ -58,6 +60,25 @@ real LAN and Hamnet addresses go on the box (and in the plan), never into git. T
 covers names: the dashboard learns which machine hides behind an address from
 `"apt_source_names"` in `box-config.json`, and the selector takes it from
 `MESHBOX_APT_CACHE_HOST`.
+
+**F48 — full probe + manual button (on a box that has the candidate file):**
+
+```bash
+sudo install -m 0755 meshbox-apt-probe.py /usr/local/bin/
+sudo install -m 0644 meshbox-apt-probe.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now meshbox-apt-probe
+# and the proxy route: the nginx example carries `location = /apt-probe`
+# (port 8091, proxy_read_timeout 15s); the lighttpd example carries the
+# equivalent block commented out — enable it only on boxes with candidates.
+```
+
+Since F48 every selector run probes **all** candidates (no short-circuit) and records
+latency + error class per candidate (`apt-proxy.json` schema 2, `probed_utc`). The
+button endpoint runs the same probes in the dry `--json` mode as a non-root service:
+it can answer "is the radio path alive" but cannot write the drop-in, run apt, or
+touch the selection book — the window run stays the only thing that changes apt. The
+page renders the sidecar (`/run/meshbox/apt-probe-manual.json`) as its own "Manual
+probe" line; boxes without `/etc/meshbox/apt-proxy.conf` show no button at all.
 
 **Cache host (the machine that runs apt-cacher-ng, once):**
 

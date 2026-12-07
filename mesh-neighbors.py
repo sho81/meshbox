@@ -208,7 +208,7 @@ USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 #      deployments; MAJOR is reserved for breaking changes of the config or
 #      state-file formats. Bump it here with each feature; the page footer,
 #      FEATURES.md and CHANGELOG.md must agree with it.
-MESHBOX_VERSION = "1.47.0"
+MESHBOX_VERSION = "1.48.0"
 MESHBOX_REPO_URL = "https://github.com/sho81/meshbox"
 # Full git hash of what is deployed: the box has no repo checkout, so the
 # deploy step writes `git rev-parse HEAD` into this box-local file. Missing or
@@ -3234,6 +3234,20 @@ APT_SOURCE_NAMES = (_BOX.get("apt_source_names")
 # update the signatures start expiring — that is the point where silence becomes a
 # broken window, so the page starts shouting there.
 APT_INDEX_WARN_DAYS = 40
+# F48: sidecar of the last MANUAL probe (the POST /apt-probe button, served by
+# meshbox-apt-probe.py on loopback port 8091). Deliberately a separate file and
+# a separate line on the page: apt-proxy.json is the window run's selection
+# book, and a Sunday-afternoon probe must not rewrite it. Lives under /run:
+# reboot clears it, which is honest ("no manual probe yet").
+APT_MANUAL_PROBE_FILE = "/run/meshbox/apt-probe-manual.json"
+# Once-per-timestamp cron-log marker (dot file, same idea as .keymap-last):
+# "who checked the radio path" stays visible in the log without re-shouting
+# the same probe every minute.
+APT_MANUAL_SEEN_FILE = os.path.join(STATE_DIR, ".apt-probe-manual-seen")
+# The button only makes sense where the box really has the F41 mechanism. On
+# the cache host itself (raspi-sdr: no candidate file, no selector) the page
+# omits it instead of offering a button that can only fail.
+APT_CANDIDATES_FILE = "/etc/meshbox/apt-proxy.conf"
 
 
 def load_apt_proxy_state(path=APT_PROXY_STATE_FILE):
@@ -3246,6 +3260,88 @@ def load_apt_proxy_state(path=APT_PROXY_STATE_FILE):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def load_apt_manual_probe(path=APT_MANUAL_PROBE_FILE):
+    """F48: the sidecar of the last manual probe; {} when there is none yet (missing
+    or corrupt file). Same loader discipline as load_apt_proxy_state."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def apt_probed_age(when, now_utc):
+    """F48: age text for a selector/probe stamp like 2026-12-07T23:55:03Z. The
+    probes themselves are only as fresh as the run that made them — between
+    windows that is a fact worth showing, so "probed 2 d ago" rides along.
+    Returns '' for anything unreadable (never invent an age)."""
+    s = str(when or "").strip()
+    try:
+        then = datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ""
+    return humanize_secs(max(0, int((now_utc - then).total_seconds()))) + " ago"
+
+
+def apt_probe_mark_html(p, timeout_s=3):
+    """F48: one candidate probe as HTML — `host:port OK 31 ms` (green) or
+    `host:port NOK (timeout 3.0 s)` / `NOK (refused)` (red, bold). The error
+    class is the whole point: timeout says "radio path dead?", refused says
+    "the port-forward or the daemon is gone". Pre-F48 records (schema 1) have
+    reachable null for skipped candidates and no error/latency fields — those
+    keep the old `not probed` wording until a schema-2 run overwrites them."""
+    hp = f"{htmllib.escape(str(p.get('host') or '?'))}:{p.get('port') or '?'}"
+    reach = p.get("reachable")
+    if reach is None:
+        return f"{hp} not probed"
+    if reach:
+        ms = p.get("latency_ms")
+        txt = f"{hp} OK {int(ms)} ms" if isinstance(ms, (int, float)) else f"{hp} OK"
+        if p.get("error"):        # e.g. "no http response": port alive, service mute
+            txt += f" ({htmllib.escape(str(p['error']))})"
+        return f'<span style="color:#7f7">{txt}</span>'
+    err = str(p.get("error") or "")
+    if err == "timeout" and isinstance(timeout_s, (int, float)):
+        detail = f"timeout {float(timeout_s):.1f} s"
+    else:
+        detail = err or "unreachable"
+    return f'<b style="color:#c33">{hp} NOK ({htmllib.escape(detail)})</b>'
+
+
+def apt_manual_probe_tag(manual):
+    """F48: cron-log tag exactly once per NEW manual probe (audit trail: who
+    checked the radio path and what it said). Identity is probed_utc; a dot
+    file in STATE_DIR remembers what we logged last (the sidecar under /run
+    vanishes on reboot — the marker then simply fires again, which is fine)."""
+    when = str(manual.get("probed_utc") or "") if manual else ""
+    if not when or not manual.get("probes"):
+        return None
+    try:
+        with open(APT_MANUAL_SEEN_FILE, encoding="utf-8") as f:
+            if f.read().strip() == when:
+                return None
+    except OSError:
+        pass
+    bits = []
+    for p in manual.get("probes") or []:
+        if not isinstance(p, dict):
+            continue
+        hp = f"{p.get('host')}:{p.get('port')}"
+        if p.get("reachable"):
+            bits.append(hp + " ok")
+        else:
+            bits.append(f"{hp} NOK ({p.get('error') or '?'})")
+    try:
+        tmp = APT_MANUAL_SEEN_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(when)
+        os.replace(tmp, APT_MANUAL_SEEN_FILE)
+    except OSError:
+        pass
+    return "apt-probe manual " + when + (": " + " | ".join(bits) if bits else "")
 
 
 def apt_index_age_days(index_date, now_utc):
@@ -3267,13 +3363,57 @@ def apt_index_age_days(index_date, now_utc):
     return (now_utc - then).days
 
 
-def render_apt_source_html(st, now_utc):
+# F48: button + status line under the package-source table. Deliberately the
+# KEYMAP_JS shape (single-flight, cooldown refusals, result label) — the probe
+# service answers synchronously with the full --json object, so the visitor
+# sees the fresh numbers without waiting for the next page regeneration.
+APT_PROBE_JS = """
+<script>
+(function () {
+    var btn = document.getElementById('apt-probe-btn');
+    if (!btn) return;
+    btn.onclick = function () {
+        var msg = document.getElementById('apt-probe-msg');
+        msg.textContent = 'probing \\u2026';
+        btn.disabled = true;
+        fetch('/apt-probe', {method: 'POST'})
+          .then(function (r) {
+              return r.json().then(function (d) { return [r.status, d]; },
+                                    function () { return [0, {}]; });
+          })
+          .then(function (rd) {
+              var d = rd[1];
+              if (d.probes) {
+                  msg.textContent = 'probed \\u2014 ' + d.probes.map(function (p) {
+                      return p.host + ' ' + (p.reachable
+                          ? 'ok ' + p.latency_ms + ' ms'
+                          : 'NOK (' + (p.error || '?') + ')');
+                  }).join(' \\u00b7 ');
+              } else if (d.skipped) msg.textContent = 'skipped: ' + (d.reason || 'cooldown');
+              else msg.textContent = 'error: ' + (d.error || 'unknown (HTTP ' + rd[0] + ')');
+              btn.disabled = false;
+          })
+          .catch(function (e) { msg.textContent = 'error: ' + e; btn.disabled = false; });
+    };
+})();
+</script>"""
+
+
+def render_apt_source_html(st, now_utc, manual=None,
+                           candidates_file=APT_CANDIDATES_FILE):
     """F41: the package-source block. Three questions, in the order they are asked
     when an update fails: which candidate is active, when did the window last run,
-    and how old is the index that resulted."""
+    and how old is the index that resulted. F48 adds the full probe picture
+    (every candidate OK/NOK + ms, never "not probed") and the manual probe line
+    + button — the button is only rendered where the box really has the F41
+    candidate file, and it can only probe (see meshbox-apt-probe.py)."""
+    button = ('<div style="margin-top:4px"><button id="apt-probe-btn" class="tbtn">'
+              'Probe candidates now</button> <span id="apt-probe-msg" '
+              'style="color:#888;font-size:11px"></span></div>'
+              + APT_PROBE_JS) if os.path.isfile(candidates_file) else ""
     if not st:
         return ('<div class="none">no package-source record yet '
-                '(run meshbox-apt-proxy-select.sh in the window)</div>')
+                '(run meshbox-apt-proxy-select.sh in the window)</div>' + button)
     facts = []
     host = str(st.get("host") or "")
     port = st.get("port")
@@ -3315,17 +3455,36 @@ def render_apt_source_html(st, now_utc):
         facts.append(("Cache disk", htmllib.escape(free) + " free on "
                                                 + htmllib.escape(str(st.get("cache_host")
                                                                     or "cache host"))))
+    # F48: every candidate carries its own verdict now — selection short-circuit
+    # is gone, so a dead radio path is visible next to the living LAN one. The
+    # age of the probe facts is its own truth (probed_utc), shown alongside.
     probes = [p for p in (st.get("probes") or []) if isinstance(p, dict)]
     if probes:
-        bits = []
-        for p in probes:
-            reach = p.get("reachable")
-            mark = "ok" if reach else ("timeout" if reach is False else "not probed")
-            bits.append(f"{htmllib.escape(str(p.get('host') or '?'))}:{p.get('port') or '?'} {mark}")
-        facts.append(("Candidates", " · ".join(bits)))
+        tmo = st.get("probe_timeout_s")
+        bits = [apt_probe_mark_html(p, tmo if isinstance(tmo, (int, float)) else 3)
+                for p in probes]
+        facts.append(("Candidates", " &middot; ".join(bits)))
+        probed = apt_probed_age(st.get("probed_utc"), now_utc)
+        if probed:
+            facts.append(("Probed", htmllib.escape(probed)))
+    # F48: the manual probe line — separate from the selection book on purpose
+    # ("last selection" is the window's, "manual probe" is whoever clicked).
+    manual = manual or {}
+    mprobes = [p for p in (manual.get("probes") or []) if isinstance(p, dict)]
+    if mprobes:
+        tmo = manual.get("probe_timeout_s")
+        bits = [apt_probe_mark_html(p, tmo if isinstance(tmo, (int, float)) else 3)
+                for p in mprobes]
+        stamp = htmllib.escape(str(manual.get("probed_utc") or "?"))
+        probed = apt_probed_age(manual.get("probed_utc"), now_utc)
+        if probed:
+            stamp += " (" + htmllib.escape(probed) + ")"
+        facts.append(("Manual probe", stamp + "<br>" + " &middot; ".join(bits)))
+    else:
+        facts.append(("Manual probe", "none yet"))
     return ('<div style="font-size:11px;line-height:1.5"><table class="kv">\n'
             + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>\n" for k, v in facts)
-            + "</table></div>")
+            + "</table>" + button + "</div>")
 
 
 def apt_source_tag(st, now_utc):
@@ -4257,8 +4416,8 @@ def build_merged_table(rows, state, now_utc):
 def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp=None,
                ups=None, wd_devices=None, storages=None, temps=None, temps_ever=None,
                nets=None, net_heal=None, meshcom_ever=None, meshcom_fresh=None,
-               reboot_st=None, boot_st=None, apt_st=None, os_facts=None, apt_cnt=None,
-               mirror_st=None):
+               reboot_st=None, boot_st=None, apt_st=None, apt_manual=None,
+               os_facts=None, apt_cnt=None, mirror_st=None):
     if nodes_ever is not None:
         table = build_merged_table(rows, nodes_ever, now_utc)
     else:
@@ -4290,7 +4449,8 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
     # never ran" is visible too (the 2026-12-02 lesson: a mechanism nobody can
     # see is a mechanism nobody trusts).
     if apt_st is not None:
-        sections.append("<h3>Package source</h3>\n" + render_apt_source_html(apt_st, now_utc))
+        sections.append("<h3>Package source</h3>\n"
+                        + render_apt_source_html(apt_st, now_utc, manual=apt_manual))
     # F26: how to reach the box — after the machine/package blocks (user spec
     # 2026-11-21, order refined by F42 user spec 2026-12-05).
     if nets is not None:
@@ -4450,6 +4610,9 @@ def main():
     # F41: read-only view of what the window's selector last picked (apt-proxy.json).
     # The engine never probes a proxy: that would put radio time into every cron minute.
     apt_st = load_apt_proxy_state()
+    # F48: the sidecar of the last button press (meshbox-apt-probe.py wrote it).
+    # One file read under /run; the engine itself still never probes anything.
+    apt_manual = load_apt_manual_probe()
     # F42: OS facts (all local reads) plus the cached upgradable count — apt list
     # reads only the local index and runs at most once per OS_APT_COUNT_TTL_S.
     os_facts = load_os_facts()
@@ -4482,6 +4645,7 @@ def main():
                temps=temps, temps_ever=temps_ever, nets=nets, net_heal=net_heal,
                meshcom_ever=meshcom_ever, meshcom_fresh=meshcom_fresh,
                reboot_st=reboot_st, boot_st=boot_st, apt_st=apt_st,
+               apt_manual=apt_manual,
                os_facts=os_facts, apt_cnt=apt_cnt, mirror_st=mirror_st)
     def _role_tag(p):
         return p["role"] + ("(stale)" if p.get("stale") else "")
@@ -4514,6 +4678,8 @@ def main():
     # F41: quiet while the package source works; loud when the window found nobody or
     # when the index has been aging for longer than the signatures will tolerate.
     apt_tag_txt = apt_source_tag(apt_st, now_utc)
+    # F48: every button press shows up in the cron log exactly once (audit trail).
+    apt_probe_txt = apt_manual_probe_tag(apt_manual)
     log(f"ok: {roles}; {len(entries)} raw entries -> {len(rows)} unique node(s); "
         f"{len(nodes_ever)} node(s) in all-nodes-ever state; wrote {HTML_OUT}; "
         + (f"{len(meshcom_ever)} meshcom station(s) ever; "
@@ -4521,7 +4687,8 @@ def main():
         + f"{piups_tag}; {wd_tag}; {temps_tag}; {net_tag}"
         + (f"; {heal_tag}" if heal_tag else "")
         + (f"; {reboot_tag_txt}" if reboot_tag_txt else "")
-        + (f"; {apt_tag_txt}" if apt_tag_txt else ""))
+        + (f"; {apt_tag_txt}" if apt_tag_txt else "")
+        + (f"; {apt_probe_txt}" if apt_probe_txt else ""))
     # F37: now - and only now - the requested reboot actually goes out, after the
     # page, the state files and this log line are on disk. Everything after this
     # line races with the shutdown, so nothing else may follow.

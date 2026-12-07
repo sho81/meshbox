@@ -14,10 +14,12 @@ window run cannot be the first time these files are read by anything.
   t5   cache config: bounded by age/versions, and no invented size directive
   t6   nft artifact: own table, Hamnet prefixes as a set, no 44/8, no nat table
   t7   nft artifact: MSS clamp for Hamnet peers only (the airOS gap, plan § 10.4)
-  t8   selector: only tools the box has (no nc/jq), timeout-guarded probes, archives
-       on the USB stick
-  t9   selector: all candidates dead -> rc 1, drop-in untouched, state says unreachable
-  t10  selector: live listener -> selected, drop-in written, later candidates skipped
+  t8   selector: only tools the box has (no nc/jq), timeout-guarded python3
+       probes (TCP + HTTP GET /), archives on the USB stick
+  t9   selector: all candidates dead -> rc 1, drop-in untouched, state says
+       unreachable with an error class (F48: schema 2, probed_utc, latency_ms)
+  t10  selector: live listener -> selected, drop-in written, and (F48) every
+       later candidate is probed anyway (no short-circuit)
   t11  selector: index date read from the fetched InRelease files
   t12  selector: --note-index/--cache-disk extend the record without losing the choice
   t13  selector: --print writes nothing
@@ -31,6 +33,17 @@ window run cannot be the first time these files are read by anything.
   t21  engine: ok-line tag stays quiet while the source works
   t22  repo: no 44 route/interface/NM change anywhere — the box stays an endpoint
   t23  repo: no unattended-upgrades, no https target in the apt chain
+  t24  privacy: repo carries the mechanism, never the station (IP/MAC scan)
+  t25  F48 selector: --json writes nothing, prints a parsable schema-2 record
+  t26  F48 selector: --json with nobody reachable -> rc 1, selected null
+  t27  F48 probe: an HTTP 406 from the cache root counts OK (latency measured)
+  t28  F48 engine: candidates render OK ms / NOK (timeout 3.0 s); schema-1
+       records keep "not probed"; manual probe line + gated button
+  t29  F48 engine: manual-probe cron tag fires exactly once per probed_utc
+  t30  F48 service: powerless by scan (no apt call, no drop-in path), non-root
+       unit, proxy routes point at 8091, single-flight + 60 s cooldown
+  t31  F48 service: live run — POST /apt-probe probes, sidecar lands, the
+       second press inside the cooldown is refused (429)
 
 Run:  python3 test-f41.py [engine-path]
 Defaults resolve for both the repo root and the flat staging layout; the suite only
@@ -46,7 +59,10 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PASS = []
@@ -113,9 +129,14 @@ CACHE_PATH, CACHE = artifact("apt-cacher-ng-meshbox.conf")
 NFT_PATH, NFT = artifact("nft-meshbox-aptcache.nft")
 SEL_PATH, SEL = artifact("meshbox-apt-proxy-select.sh")
 APT_PATH, APT_TMPL = artifact("apt.conf.d-99-meshbox-hamcache")
-check("t0 all five F41 artifacts exist",
-      all(p for p in (CAND_PATH, CACHE_PATH, NFT_PATH, SEL_PATH, APT_PATH)),
-      str([CAND_PATH, CACHE_PATH, NFT_PATH, SEL_PATH, APT_PATH]))
+PROBE_PATH, PROBE = artifact("meshbox-apt-probe.py")      # F48 button service
+UNIT_PATH, UNIT = artifact("meshbox-apt-probe.service")   # F48 unit
+NGINX_PATH, NGINX = artifact("nginx-sites-enabled-default.conf")
+check("t0 all F41+F48 artifacts exist",
+      all(p for p in (CAND_PATH, CACHE_PATH, NFT_PATH, SEL_PATH, APT_PATH,
+                      PROBE_PATH, UNIT_PATH, NGINX_PATH)),
+      str([CAND_PATH, CACHE_PATH, NFT_PATH, SEL_PATH, APT_PATH,
+           PROBE_PATH, UNIT_PATH, NGINX_PATH]))
 
 # ------------------------------------------------------------- t1/t2 candidates
 entries = []
@@ -216,8 +237,14 @@ check("t7 the reset is scoped to our own table, no flush ruleset",
 # ---------------------------------------------------------------- t8 selector
 check("t8 selector uses only tools the box has (no nc, no jq)",
       not re.search(r"\bnc\b|\bjq\b", code_only(SEL)), code_only(SEL)[:80])
-check("t8 probes use bash /dev/tcp with a python3 fallback and a timeout guard",
-      "/dev/tcp" in SEL and "timeout --preserve-status" in SEL and "python3" in SEL, "")
+check("t8 probes are python3 TCP+HTTP GET / behind a timeout guard (F48)",
+      "timeout --preserve-status" in SEL and "socket.create_connection" in SEL
+      and "GET / HTTP/1.0" in SEL and 'out["error"] = "timeout"' in SEL, "")
+check("t8 F48: latency_ms + error class are in every probe record",
+      '"latency_ms"' in SEL and '"http_code"' in SEL
+      and '"refused"' in SEL and '"no http response"' in SEL, "")
+check("t8 the dry modes are documented (--print and the F48 --json)",
+      "--print" in SEL and "--json" in SEL, "")
 check("t8 archives go to the USB stick, never to /",
       '/var/log/piupsmonitor-logs/apt-archives' in SEL
       and 'Dir::Cache::archives \\"$ARCHIVES\\"' in SEL, "")
@@ -260,9 +287,14 @@ check("t9 all candidates dead -> rc 1", r.returncode == 1,
       f"rc={r.returncode} err={r.stderr[:120]}")
 check("t9 nothing was written to apt", not os.path.isfile(base_env["MESHBOX_APT_DROPIN"]),
       "")
-check("t9 state records both probes as unreachable",
+check("t9 state records both probes as unreachable, each with an error class",
       st1.get("reachable") is False and len(st1.get("probes") or []) == 2
-      and all(p.get("reachable") is False for p in st1["probes"]), json.dumps(st1)[:220])
+      and all(p.get("reachable") is False and p.get("error") == "refused"
+              for p in st1["probes"]), json.dumps(st1)[:300])
+check("t9 F48: schema 2, probed_utc, and a latency on every probe",
+      st1.get("schema") == 2 and bool(st1.get("probed_utc"))
+      and all(isinstance(p.get("latency_ms"), int) for p in st1["probes"]),
+      json.dumps(st1)[:300])
 check("t9 index freshness was recorded even without a proxy (evidence, not luck)",
       st1.get("index_date") == "20261106", json.dumps(st1.get("index_date")))
 
@@ -325,10 +357,14 @@ check("t10 drop-in keeps the apt knobs the plan asks for (no https target, no un
       'Acquire::http::Timeout "20";' in dropin and 'Acquire::Retries "2";' in dropin
       and 'Acquire::Languages "none";' in dropin and "https://" not in dropin
       and "Acquire::https" not in dropin, dropin[:260])
-check("t10 probing stops at the first reachable candidate",
+check("t10 F48 full probe: all three candidates probed even after the win",
       st2.get("reachable") is True and len(st2.get("probes") or []) == 3
-      and st2["probes"][0]["reachable"] is False and st2["probes"][1]["reachable"] is True
-      and st2["probes"][2]["reachable"] is None, json.dumps(st2.get("probes")))
+      and st2["probes"][0]["reachable"] is False
+      and st2["probes"][0]["error"] == "refused"
+      and st2["probes"][1]["reachable"] is True
+      and st2["probes"][1]["error"] == "no http response"
+      and st2["probes"][2]["reachable"] is False
+      and st2["probes"][2]["error"] == "refused", json.dumps(st2.get("probes")))
 check("t10 selection is dated, so the page can show how old it is",
       isinstance(st2.get("selected_epoch"), int) and bool(st2.get("selected_utc")),
       json.dumps({k: st2.get(k) for k in ("selected_epoch", "selected_utc")}))
@@ -350,6 +386,68 @@ after = open(env_live["MESHBOX_APT_STATE"], encoding="utf-8").read()
 check("t13 --print probes but writes nothing",
       r4.returncode == 0 and before == after,
       f"rc={r4.returncode} changed={before != after}")
+
+# ------------------------------------------------- t25/t26 F48: the --json mode
+before = open(env_live["MESHBOX_APT_STATE"], encoding="utf-8").read()
+r5 = run_selector(["--json"], env_live)
+after = open(env_live["MESHBOX_APT_STATE"], encoding="utf-8").read()
+j5 = {}
+try:
+    j5 = json.loads(r5.stdout)
+except ValueError:
+    pass
+check("t25 F48 --json writes nothing and prints a parsable record",
+      r5.returncode == 0 and before == after and isinstance(j5, dict),
+      f"rc={r5.returncode} changed={before != after} out={r5.stdout[:120]}")
+check("t25 --json carries probed_utc, every probe and the selection",
+      j5.get("schema") == 2 and bool(j5.get("probed_utc"))
+      and len(j5.get("probes") or []) == 3
+      and j5.get("selected") == f"127.0.0.1:{port}", json.dumps(j5)[:220])
+r6 = run_selector(["--json"], base_env)     # the all-dead list
+j6 = {}
+try:
+    j6 = json.loads(r6.stdout)
+except ValueError:
+    pass
+check("t26 F48 --json with nobody reachable: rc 1, selected null, classes shown",
+      r6.returncode == 1 and j6.get("selected") is None
+      and j6.get("reachable") is False
+      and all(p.get("reachable") is False and p.get("error") == "refused"
+              for p in j6.get("probes") or []), r6.stdout[:220])
+
+# ------------------------------------------- t27 F48: HTTP roundtrip is the yard
+# The apt-cacher-ng answer on the bare root is 406 — the daemon speaking IS the
+# fact the drop-in leans on, so an HTTP status (any status) must count as OK.
+class Only406(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(406)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+httpd = HTTPServer(("127.0.0.1", 0), Only406)
+hport = httpd.server_address[1]
+th2 = threading.Thread(target=httpd.serve_forever, daemon=True)
+th2.start()
+httpstub = os.path.join(td, "httpstub.conf")
+with open(httpstub, "w", encoding="utf-8") as f:
+    f.write(f"127.0.0.1:{hport}   # cache stand-in, answers 406 like acng on /\n")
+env_h = dict(base_env)
+env_h["MESHBOX_APT_CANDIDATES"] = httpstub
+rh = run_selector(["--json"], env_h)
+jh = {}
+try:
+    jh = json.loads(rh.stdout)
+except ValueError:
+    pass
+check("t27 F48: a 406 from the cache root counts reachable, with measured latency",
+      rh.returncode == 0 and jh.get("selected") == f"127.0.0.1:{hport}"
+      and jh["probes"][0].get("reachable") is True
+      and jh["probes"][0].get("http_code") == 406
+      and jh["probes"][0].get("error") is None
+      and isinstance(jh["probes"][0].get("latency_ms"), int), rh.stdout[:220])
 
 # ------------------------------------------------------------- t14 drop-in file
 apt_lines = [ln.strip() for ln in APT_TMPL.splitlines() if ln.strip()
@@ -380,13 +478,16 @@ check("t16 no record -> the page says the selector never ran (no silent hole)",
       "meshbox-apt-proxy-select.sh" in html_none and "class=\"none\"" in html_none,
       html_none[:160])
 
-OK_ST = {"schema": 1, "selected": "203.0.113.30:3142", "host": "203.0.113.30",
+OK_ST = {"schema": 2, "selected": "203.0.113.30:3142", "host": "203.0.113.30",
          "port": 3142, "selected_epoch": int((NOW - timedelta(hours=3)).timestamp()),
          "selected_utc": "2026-12-06T01:00:00Z", "reachable": True,
          "cache_host": "cache host", "cache_free_mb": 42000,
-         "index_date": "20261206",
-         "probes": [{"host": "198.51.100.30", "port": 3142, "reachable": False},
-                    {"host": "203.0.113.30", "port": 3142, "reachable": True}]}
+         "index_date": "20261206", "probed_utc": "2026-12-06T01:00:00Z",
+         "probe_timeout_s": 3,
+         "probes": [{"host": "198.51.100.30", "port": 3142, "reachable": False,
+                     "latency_ms": 3000, "http_code": None, "error": "timeout"},
+                    {"host": "203.0.113.30", "port": 3142, "reachable": True,
+                     "latency_ms": 31, "http_code": 406, "error": None}]}
 # Which machine is behind an address is box identity, so the engine ships an empty map
 # and the box fills it in box-config.json ("apt_source_names"). The suite checks both
 # halves: nothing published, and the name actually appearing when a box supplies it.
@@ -398,13 +499,23 @@ html_ok = mn.render_apt_source_html(OK_ST, NOW)
 check("t17 ok record shows the address, names the machine behind it and dates the choice",
       "203.0.113.30:3142" in html_ok and "cache host via uplink node" in html_ok
       and "3 h" in html_ok, html_ok[:400])
-check("t17 fresh index is reported without shouting",
-      "0 d old" in html_ok and "#c33" not in html_ok, html_ok[:300])
+check("t17 fresh index is reported without shouting (only the NOK probe is red)",
+      "0 d old" in html_ok and "#c33" not in html_ok.split("Candidates")[0]
+      and "NOK (timeout 3.0 s)" in html_ok, html_ok[:300])
 check("t17 cache disk shown when the window recorded it",
       "41.0 GB" in html_ok, html_ok[:400])
-check("t17 every candidate is listed with its probe result",
-      "198.51.100.30:3142 timeout" in html_ok and "203.0.113.30:3142 ok" in html_ok,
-      html_ok[-300:])
+check("t17 every candidate shows OK + ms or NOK + cause (F48 replaced 'timeout')",
+      "198.51.100.30:3142 NOK (timeout 3.0 s)" in html_ok
+      and "203.0.113.30:3142 OK 31 ms" in html_ok, html_ok[-400:])
+check("t17 F48: the age of the probe facts rides along (probed ... ago)",
+      ">Probed</th><td>3 h 00 m ago" in html_ok, html_ok[-400:])
+check("t17 no button without the candidate file (raspi-sdr stays button-free)",
+      "apt-probe-btn" not in html_ok, "")
+check("t17 schema-1 records keep the old 'not probed' until a schema-2 run lands",
+      "not probed" in mn.render_apt_source_html(
+          dict(OK_ST, probes=[{"host": "203.0.113.31", "port": 3142,
+                               "reachable": None}]), NOW),
+      "")
 
 DEAD_ST = dict(OK_ST, reachable=False, selected_epoch=None,
                selected_utc=None, index_date="20261106")
@@ -464,6 +575,136 @@ check("t21 ok-line tag reports the unreachable source and the stale index",
       and "kept 203.0.113.30:3142" in tag_dead, tag_dead)
 check("t21 no record at all keeps the ok-line silent (box may not use F41 yet)",
       mn.apt_source_tag({}, NOW) is None, "")
+
+# ------------------------------------- t28/t29 F48: manual probe line + cron tag
+MANUAL_ST = {"schema": 2, "probed_utc": "2026-12-06T03:30:00Z", "probe_timeout_s": 3,
+             "probes": [{"host": "198.51.100.30", "port": 3142, "reachable": True,
+                         "latency_ms": 4, "http_code": 406, "error": None},
+                        {"host": "203.0.113.30", "port": 3142, "reachable": False,
+                         "latency_ms": 3000, "http_code": None, "error": "timeout"}]}
+candtmp = os.path.join(td, "cands-for-button.conf")
+with open(candtmp, "w", encoding="utf-8") as f:
+    f.write("198.51.100.30:3142\n")
+html_m = mn.render_apt_source_html(OK_ST, NOW, manual=MANUAL_ST, candidates_file=candtmp)
+check("t28 the manual probe is its own line, apart from the selection book",
+      "Manual probe" in html_m and "2026-12-06T03:30:00Z (30 m 00 s ago)" in html_m,
+      html_m[-500:])
+check("t28 both verdict spellings render (OK ms green, NOK timeout red)",
+      "198.51.100.30:3142 OK 4 ms" in html_m
+      and "203.0.113.30:3142 NOK (timeout 3.0 s)" in html_m, html_m[-500:])
+check("t28 the button and its JS appear only where candidates exist",
+      'id="apt-probe-btn"' in html_m and "fetch('/apt-probe'" in html_m
+      and 'id="apt-probe-btn"' not in mn.render_apt_source_html(
+          OK_ST, NOW, manual=MANUAL_ST,
+          candidates_file=os.path.join(td, "no-such-candidates.conf")), "")
+check("t28 no manual probe yet is said out loud, not hidden",
+      "Manual probe</th><td>none yet" in mn.render_apt_source_html(OK_ST, NOW), "")
+_seen = os.path.join(td, ".apt-probe-manual-seen")
+old_seen = mn.APT_MANUAL_SEEN_FILE
+mn.APT_MANUAL_SEEN_FILE = _seen
+try:
+    tag_m = mn.apt_manual_probe_tag(MANUAL_ST)
+    check("t29 the manual-probe cron tag fires exactly once per probed_utc",
+          tag_m is not None and tag_m.startswith("apt-probe manual 2026-12-06T03:30:00Z")
+          and "NOK (timeout)" in tag_m
+          and mn.apt_manual_probe_tag(MANUAL_ST) is None
+          and mn.apt_manual_probe_tag(
+              dict(MANUAL_ST, probed_utc="2026-12-06T04:30:00Z")) is not None,
+          str(tag_m))
+    check("t29 no probes, no tag (a half-written sidecar stays silent)",
+          mn.apt_manual_probe_tag({}) is None
+          and mn.apt_manual_probe_tag({"probed_utc": "x"}) is None, "")
+finally:
+    mn.APT_MANUAL_SEEN_FILE = old_seen
+
+# ------------------------------------------------- t30 F48: the button is powerless
+# The plan's hard line: the web path may probe, nothing else. Same forensic
+# approach as F37 scanning for poweroff/halt: grep the artifacts for what they
+# must never contain.
+probe_code = code_only(PROBE)
+power = []
+for n, line in enumerate(probe_code.splitlines(), 1):
+    if re.search(r"apt-get|Acquire::http::Proxy|99-meshbox-hamcache|/etc/apt", line):
+        power.append(f"meshbox-apt-probe.py:{n}: {line.strip()[:70]}")
+for n, line in enumerate(code_only(UNIT).splitlines(), 1):
+    if re.search(r"apt-get|Acquire::http::Proxy|99-meshbox-hamcache|/etc/apt", line):
+        power.append(f"meshbox-apt-probe.service:{n}: {line.strip()[:70]}")
+check("t30 the probe service never writes apt config and never runs apt",
+      not power, " | ".join(power[:5]))
+check("t30 unit is non-root and sandboxed (DynamicUser, private /run/meshbox)",
+      "DynamicUser=yes" in UNIT and "User=root" not in UNIT
+      and "RuntimeDirectory=meshbox" in UNIT and "ProtectSystem=strict" in UNIT, "")
+check("t30 single-flight + 60 s cooldown are in the service",
+      "acquire(blocking=False)" in probe_code
+      and re.search(r'MIN_GAP_S.*"60"', probe_code) is not None
+      and "429" in probe_code and "409" in probe_code, "")
+check("t30 nginx proxies POST /apt-probe to the second service, roomy timeout",
+      "location = /apt-probe" in NGINX and "127.0.0.1:8091" in NGINX
+      and "proxy_read_timeout 15s" in NGINX, "")
+check("t30 the engine still never probes: it only reads the two JSON files",
+      "create_connection" not in open(ENGINE, encoding="utf-8").read()
+      and 'load_apt_manual_probe()' in open(ENGINE, encoding="utf-8").read(), "")
+
+# ------------------------------------------ t31 F48: the service, live and refused
+sock_free = socket.socket()
+sock_free.bind(("127.0.0.1", 0))
+probe_port = sock_free.getsockname()[1]
+sock_free.close()
+sidecar = os.path.join(td, "probe-sidecar.json")
+env_p = dict(os.environ)
+env_p.update({"MESHBOX_APT_PROBE_SELECTOR": SEL_PATH,
+              "MESHBOX_APT_PROBE_FILE": sidecar,
+              "MESHBOX_APT_PROBE_STAMP": os.path.join(td, ".probe-last"),
+              "MESHBOX_APT_CANDIDATES": httpstub,
+              "MESHBOX_APT_STATE": os.path.join(td, "never-touched.json"),
+              "MESHBOX_APT_DROPIN": os.path.join(td, "never-touched-dropin"),
+              "MESHBOX_APT_LISTS": lists,
+              "MESHBOX_APT_PROBE_TIMEOUT": "2"})
+svc = subprocess.Popen([sys.executable, PROBE_PATH, "127.0.0.1", str(probe_port)],
+                       env=env_p, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+try:
+    def post_probe():
+        req = urllib.request.Request(f"http://127.0.0.1:{probe_port}/apt-probe",
+                                     method="POST", data=b"")
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{probe_port}/",
+                                        timeout=2) as resp:
+                if resp.status == 200:
+                    break
+        except OSError:
+            time.sleep(0.2)
+    st_live, obj_live = post_probe()
+    st_2nd, obj_2nd = post_probe()
+    check("t31 live service: POST /apt-probe probes and answers with the record",
+          st_live == 200 and obj_live.get("schema") == 2
+          and obj_live["probes"][0]["reachable"] is True
+          and obj_live["probes"][0]["http_code"] == 406,
+          f"st={st_live} obj={json.dumps(obj_live)[:160]}")
+    check("t31 the sidecar lands where the engine reads it",
+          os.path.isfile(sidecar)
+          and json.load(open(sidecar, encoding="utf-8")).get("probed_utc")
+          == obj_live.get("probed_utc"), "")
+    check("t31 the second press inside the cooldown is refused (429)",
+          st_2nd == 429 and obj_2nd.get("skipped") is True,
+          f"st={st_2nd} obj={json.dumps(obj_2nd)[:120]}")
+    check("t31 a dry run means dry: the service touched neither apt files",
+          not os.path.exists(env_p["MESHBOX_APT_STATE"])
+          and not os.path.exists(env_p["MESHBOX_APT_DROPIN"]), "")
+finally:
+    svc.terminate()
+    try:
+        svc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        svc.kill()
 
 # -------------------------------------------------------------------- t22/t23
 # Scope note: this scans deploy/ plus the two box-side scripts. Plan documents
@@ -560,5 +801,7 @@ check("t24 no real MAC (only locally administered 02:.. or the synthetic ESP32 e
 
 stop.set()
 th.join(timeout=5)
+httpd.shutdown()
+th2.join(timeout=5)
 
 print(f"\nF41: {len(PASS)} checks passed")

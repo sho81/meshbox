@@ -1,0 +1,30 @@
+# F48 — manual package-source probe (loopback HTTP, proxied as POST /apt-probe).
+# Install as /etc/systemd/system/meshbox-apt-probe.service.
+#
+# Deliberately NOT root: the endpoint only runs the F41 selector in its dry
+# --json mode (TCP+HTTP probes, no file writes), so it gets the bare minimum:
+# a transient DynamicUser and a private /run/meshbox (RuntimeDirectory) for
+# apt-probe-manual.json — the engine reads that file, ProtectSystem keeps
+# everything else read-only for this service.
+
+[Unit]
+Description=meshbox manual apt-proxy probe (loopback HTTP, proxied as /apt-probe)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/meshbox-apt-probe.py 127.0.0.1 8091
+Restart=on-failure
+RestartSec=3
+DynamicUser=yes
+# /run/meshbox (and the sidecar inside) belongs to the transient user and is
+# re-created on every start — a restart wiping a probe result is honest: the
+# page then simply says "no manual probe yet".
+RuntimeDirectory=meshbox
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
