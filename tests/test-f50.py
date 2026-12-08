@@ -525,15 +525,22 @@ check("t50 FEATURES.md documents F50",
 # otherwise the admin area serves nothing. Scanned per artifact so a future public
 # listener cannot forget the rule.
 NGINX_DENY = re.compile(r"location\s*=\s*/neighbors-admin\.html\s*\{\s*return 404", re.S)
-LIGHT_DENY = re.compile(r'\$HTTP\["url"\]\s*=~\s*"\^/mesh/neighbors-admin\\{1,2}\.html\$"'
+LIGHT_DENY = re.compile(r'\$HTTP\["url"\]\s*=~\s*"\^/mesh/neighbors-admin\\\.html\$"'
                         r'\s*\{\s*url\.access-deny', re.S)
+# Exactly ONE backslash, measured. On the second box (lighttpd 1.4.69) a doubled
+# backslash - "neighbors-admin\\.html" - stays a literal backslash in the regex,
+# so the condition never matches and the decoy admin page was served with HTTP
+# 200 on :80. One backslash gives 403. The broken spelling must stay red here.
+LIGHT_DENY_BAD = re.compile(r'\$HTTP\["url"\][^=]*=~\s*"[^"]*\\\\\.html\$"')
 ADMIN_SERVE = re.compile(r"location\s*=\s*/neighbors-admin\.html\s*\{[^}]*try_files", re.S)
 check("t51 public artifacts refuse the admin artifact, the admin one serves it",
       NGINX_DENY.search(nginx_public) is not None
       and LIGHT_DENY.search(lighttpd) is not None
       and ADMIN_SERVE.search(nginx_admin) is not None
       and LIGHT_DENY.search(nginx_admin) is None
-      and NGINX_DENY.search(lighttpd) is None,
+      and NGINX_DENY.search(lighttpd) is None
+      and LIGHT_DENY_BAD.search(lighttpd) is None
+      and LIGHT_DENY_BAD.search(nginx_admin) is None,
       [ln for ln in nginx_public.splitlines() if "neighbors-admin" in ln][:3])
 
 # The split is only accepted when a measurement proves it, and the measurement must

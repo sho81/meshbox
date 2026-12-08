@@ -34,6 +34,13 @@ engine comments and test file names.
   reproduction** — no cert ⇒ refused, foreign CA ⇒ refused, ours ⇒ served — and
   the PKI chain through revocation); `test-f22` follows `publish_page()`,
   `test-f49` t14 `>= 49`; `MESHBOX_VERSION` → **1.50.0**.
+  Deploying on both boxes (2026-12-08) taught two rules that `test-f50` t51 pins:
+  lighttpd 1.4.69 keeps a **doubled backslash** in a config string as a literal
+  backslash, so `"...neighbors-admin\\.html$"` never matched and the decoy admin
+  page was served from :80 with 200 — one backslash answers 403; and nginx with
+  `ssl_verify_client on` answers **400** ("No required SSL certificate was sent"),
+  because TLSv1.3 asks for the client certificate after the handshake — so "no
+  connection at all" was the wrong thing for the drill to expect.
 - F49 is new: **Radio devices (ESP32) on the page — plus an on-demand WLAN scan
   and an SSH-only connect helper.** The engine now asks every MeshCom port
   `--wifistat` (read-only, inside the flock window; 4.40a's three `;`-lines are

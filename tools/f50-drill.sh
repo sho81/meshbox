@@ -48,6 +48,9 @@ page_url="$http_base/neighbors.html"
 page_path="${base_path}/neighbors-admin.html"
 
 crt=""; key=""; do_write=0
+# Our CA is not a system trust anchor, so the workstation needs it explicitly:
+#   F50_CA=~meshbox-pki/ca.crt ./f50-drill.sh ...
+ca="${F50_CA:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --write) do_write=1 ;;
@@ -62,6 +65,9 @@ bad()  { echo "  FAILED $*"; fail=$((fail + 1)); }
 note() { echo "  note   $*"; }
 
 box() { ssh -o BatchMode=yes "$user@$host" "$@"; }
+
+CA_OPT=()
+if [ -n "$ca" ]; then CA_OPT=(--cacert "$ca"); fi
 
 echo "== A: no write route on :80 (measured on the box itself) =="
 for p in settime keymap-update wlan-scan apt-probe; do
@@ -89,11 +95,18 @@ else
 fi
 
 echo "== B: :8443 without a client certificate =="
+# Measured 2026-12-08 (nginx 1.26.3, TLSv1.3): the handshake completes and nginx
+# answers 400 "No required SSL certificate was sent" - with TLSv1.3 client auth
+# happens after the handshake, so "no connection at all" is NOT what to expect.
+# Either refusal is fine; anything that reaches a location is not.
 code=$(box "curl -s -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/ 2>/dev/null")
-if [ -z "$code" ] || [ "$code" = "000" ]; then
-    ok "TLS handshake without a client certificate is refused (no request at all)"
+body=$(box "curl -sk --max-time 10 https://127.0.0.1:8443/ 2>/dev/null")
+if printf '%s' "$body" | grep -q 'data-area="admin"'; then
+    bad ":8443 served the admin page without a client certificate"
+elif [ -z "$code" ] || [ "$code" = "000" ] || [ "$code" = "400" ]; then
+    ok "no client certificate => refused (HTTP ${code:-no answer})"
 else
-    bad "TLS without a client certificate was accepted (HTTP $code)"
+    bad "no client certificate => HTTP $code (expected no answer or 400)"
 fi
 
 echo "== C/D: page content =="
@@ -120,7 +133,7 @@ else
 fi
 
 if [ -n "$crt" ] && [ -n "$key" ]; then
-    adm=$(curl -s --max-time 20 --cert "$crt" --key "$key" "$https_base/" 2>/dev/null)
+    adm=$(curl -s --max-time 20 "${CA_OPT[@]}" --cert "$crt" --key "$key" "$https_base/" 2>/dev/null)
     if printf '%s' "$adm" | grep -q 'data-area="admin"'; then
         ok "with a client certificate the admin page is served"
         if printf '%s' "$adm" | grep -q "admin area"; then
@@ -128,11 +141,15 @@ if [ -n "$crt" ] && [ -n "$key" ]; then
         else
             bad "admin badge missing"
         fi
-        n=$(printf '%s' "$adm" | grep -c "fetch('/")
-        if [ "$n" -ge 3 ]; then
-            ok "admin page carries $n write calls"
+        calls=$(printf '%s' "$adm" | grep -oE "fetch\('/[^']*'" | sed "s#fetch('/##" | tr -d "'" | tr '\n' ' ')
+        n=$(printf '%s' "$calls" | wc -w)
+        # Which controls exist is box policy, not an F50 contract: the engine hides
+        # the WLAN scan when the box has no working WLAN interface (measured on the
+        # second box: wlan0=DOWN) and the package probe when its service is absent.
+        if [ "$n" -ge 1 ]; then
+            ok "admin page carries $n write call(s): $calls"
         else
-            bad "admin page carries only $n write calls"
+            bad "admin page carries no write call at all"
         fi
     else
         bad "$https_base/ did not return the admin page (certificate accepted? nginx reloaded?)"
@@ -140,13 +157,22 @@ if [ -n "$crt" ] && [ -n "$key" ]; then
 
     if [ "$do_write" = "1" ]; then
         echo "== E: one authorised write, including its audit line =="
-        r=$(curl -s --max-time 20 --cert "$crt" --key "$key" -X POST --data '' "$https_base/wlan-scan")
+        # The WLAN-scan marker is the only write this drill performs - never a clock
+        # change. On a box without a working WLAN interface the engine drops the
+        # marker ("no working WLAN interface"), which is still the proof we want:
+        # the HTTP layer accepted the certificate and audited it.
+        r=$(curl -s --max-time 20 "${CA_OPT[@]}" --cert "$crt" --key "$key" -X POST --data '' "$https_base/wlan-scan")
         case "$r" in
             *'"ok"'*) ok "POST /wlan-scan with a certificate: $r" ;;
             *)         note "POST /wlan-scan answered: ${r:-empty} (a 429 cooldown refusal is also correct)" ;;
         esac
         sleep 3
-        line=$(box "journalctl -u mesh-time-sync --no-pager -n 20 2>/dev/null | grep wlan-scan | tail -1")
+        # The ssh user is not always root (the second box has no root login and the
+        # service log needs privileges), so try the privileged read first and fall
+        # back to the plain one and to the access log.
+        line=$(box "sudo -n journalctl -u mesh-time-sync --no-pager -n 20 2>/dev/null | grep wlan-scan | tail -1")
+        [ -n "$line" ] || line=$(box "journalctl -u mesh-time-sync --no-pager -n 20 2>/dev/null | grep wlan-scan | tail -1")
+        [ -n "$line" ] || line=$(box "tail -n 200 /var/log/lighttpd/access.log 2>/dev/null | grep wlan-scan | tail -1")
         if printf '%s' "$line" | grep -q 'admin="CN='; then
             ok "audit names the certificate: $line"
         else
