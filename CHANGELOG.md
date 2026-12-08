@@ -6,6 +6,33 @@ engine comments and test file names.
 
 ## 2026-12-08
 
+- F50 is new: **public read on :80, every write behind an mTLS admin listener on
+  :8443.** The page had one server and one page, so "readable from Hamnet" and
+  "can set the system clock" were the same question — four write controls (F24
+  `/settime`, F31 `/keymap-update`, F49 `/wlan-scan`, F48 `/apt-probe`) hung on
+  the public half. Now one render publishes two areas (`admin_only()` markers,
+  `split_admin_areas()`, `publish_page()` per file, sibling
+  `neighbors-admin.html` via `admin_out_path()`, `<body data-area=…>` + admin
+  badge, `PAGE_MODE` knob). The four routes are **gone** from the public
+  artifacts — POST answers 404 from the LAN exactly as from Hamnet, because a
+  route that is "protected twice, once free" makes the certificate optional; the
+  loopback services (8090/8091) keep their self-tests and cron markers.
+  Admin side: `deploy/nginx-mesh-admin.conf` on **both** boxes (nginx on the
+  second box as well, because the lighttpd spike proved 1.4.69 does client certs
+  + CRL but cannot pass the client DN to the backend), `ssl_verify_client on` +
+  own CA +
+  `ssl_crl`, `X-Admin-DN`/`X-Admin-Serial` to the backend, `limit_conn`; both
+  write services log `admin="CN=…" serial=…` (`admin=local` for loopback).
+  `deploy/meshbox-pki.sh`: offline Ed25519 CA, 395-day leaves, box certs (SAN =
+  every address the box is reached by), per-device client certs + PKCS#12,
+  revoke-by-serial → CRL (emergency < 5 min,
+  no CA swap), no secret ever in argv, a password that repeats another one in the
+  same run is refused **before** a key exists, and no key/certificate material in
+  the repo. ARRL/LoTW certs stay refused (RSA-1024 vs. Security level 2, worldwide
+  root). Suite `tests/test-f50.py` (50 checks, incl. a **stdlib mTLS
+  reproduction** — no cert ⇒ refused, foreign CA ⇒ refused, ours ⇒ served — and
+  the PKI chain through revocation); `test-f22` follows `publish_page()`,
+  `test-f49` t14 `>= 49`; `MESHBOX_VERSION` → **1.50.0**.
 - F49 is new: **Radio devices (ESP32) on the page — plus an on-demand WLAN scan
   and an SSH-only connect helper.** The engine now asks every MeshCom port
   `--wifistat` (read-only, inside the flock window; 4.40a's three `;`-lines are

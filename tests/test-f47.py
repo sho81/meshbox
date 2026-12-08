@@ -106,7 +106,7 @@ def manifest(**over):
 feats = [int(x) for x in re.findall(r"^## F(\d+) ·", open(FEATURES, encoding="utf-8").read(), re.M)]
 check("t1 version minor is the newest documented feature",
       re.fullmatch(r"\d+\.\d+\.\d+", mn.MESHBOX_VERSION)
-      and int(mn.MESHBOX_VERSION.split(".")[1]) == max(feats) == 49,
+      and int(mn.MESHBOX_VERSION.split(".")[1]) == max(feats),
       f"{mn.MESHBOX_VERSION} vs features {max(feats)}")
 
 # t2: nothing installed, nothing to say -> None (a box without a target stick)

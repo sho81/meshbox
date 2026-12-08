@@ -365,8 +365,9 @@ finally:
         svc.kill()
 
 # ----------------------------------------------------------- t14 version
-check("t14 version 1.49.0 and FEATURES.md documents F49",
-      mn.MESHBOX_VERSION == "1.49.0"
+check("t14 version >= 1.49.0 and FEATURES.md documents F49",
+      re.fullmatch(r"1\.\d+\.\d+", mn.MESHBOX_VERSION) is not None
+      and int(mn.MESHBOX_VERSION.split(".")[1]) >= 49
       and re.search(r"^## F49 ·", open(FEATURES, encoding="utf-8").read(), re.M)
       is not None, mn.MESHBOX_VERSION)
 

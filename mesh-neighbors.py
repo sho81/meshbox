@@ -96,6 +96,46 @@ QUIET_MS = 500
 # that keep the cron probe and an interactive meshcli console apart.
 WWW_DIR = "/var/www/html"
 HTML_OUT = os.path.join(WWW_DIR, "neighbors.html")
+# F50: ONE render yields TWO page areas — the public page (port 80, readable from
+# Hamnet, no write controls) and the admin page (mTLS listener :8443, write
+# controls present). The admin page is always the sibling of HTML_OUT named
+# neighbors-admin.html (see admin_out_path), so a box that moves WWW_DIR — or a
+# test that redirects HTML_OUT — moves both areas together.
+# PAGE_MODE selects what a run publishes: "both" (default), or for the test
+# harness "admin"/"public" which put that single variant at HTML_OUT unchanged.
+PAGE_MODE = "both"
+
+# F50: markup only the admin area may show is wrapped in these markers, so the
+# two variants come from one render pass (no second template world, no second
+# read of the devices). The public page is then byte-identical to the admin page
+# outside the wrapped regions — which is what makes the forbidden-word scan in
+# test-f50 meaningful.
+ADMIN_START = "<!--F50-ADMIN-START-->"
+ADMIN_END = "<!--F50-ADMIN-END-->"
+
+
+def admin_only(markup):
+    """F50: mark markup as admin-area only (stripped from the public page)."""
+    return ADMIN_START + markup + ADMIN_END if markup else ""
+
+
+def admin_out_path():
+    """F50: the admin page is the sibling of the public page. One rule, so any
+    redirect of HTML_OUT (box config `www_dir`, test harness) moves both areas."""
+    return os.path.join(os.path.dirname(HTML_OUT) or ".", "neighbors-admin.html")
+
+
+def split_admin_areas(page):
+    """F50: (public_page, admin_page) from one marked-up render."""
+    public = re.sub(re.escape(ADMIN_START) + ".*?" + re.escape(ADMIN_END),
+                    "", page, flags=re.S)
+    admin = page.replace(ADMIN_START, "").replace(ADMIN_END, "")
+    # The area is stated in the document itself: no guessing which file a browser
+    # or a test is looking at, and the admin badge is visible to a human.
+    public = public.replace("<body>", '<body data-area="public">', 1)
+    admin = admin.replace("<body>", '<body data-area="admin">'
+                            '<div class="area-badge">admin area</div>', 1)
+    return public, admin
 
 # ============================================================================
 # F27: optional per-box overlay (second-box rollout). box-config.json sits
@@ -158,6 +198,12 @@ if isinstance(_BOX.get("ports_glob"), str):
 if isinstance(_BOX.get("www_dir"), str):
     WWW_DIR = _BOX["www_dir"]
     HTML_OUT = os.path.join(WWW_DIR, "neighbors.html")
+# F50: a box without the mTLS listener (or a test rig) can pin which area a run
+# publishes; anything other than admin/public keeps the default "both".
+if _BOX.get("page_mode") in ("admin", "public"):
+    PAGE_MODE = _BOX["page_mode"]
+if os.environ.get("MESHBOX_PAGE_MODE") in ("admin", "public"):
+    PAGE_MODE = os.environ["MESHBOX_PAGE_MODE"]
 # Page furniture defaults (the h2 default keeps the &sup2; entity, so these
 # are inserted verbatim - config authors keep them HTML-safe).
 PAGE_TITLE = _BOX.get("title") if isinstance(_BOX.get("title"), str) \
@@ -208,7 +254,7 @@ USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 #      deployments; MAJOR is reserved for breaking changes of the config or
 #      state-file formats. Bump it here with each feature; the page footer,
 #      FEATURES.md and CHANGELOG.md must agree with it.
-MESHBOX_VERSION = "1.49.0"
+MESHBOX_VERSION = "1.50.0"
 MESHBOX_REPO_URL = "https://github.com/sho81/meshbox"
 # Full git hash of what is deployed: the box has no repo checkout, so the
 # deploy step writes `git rev-parse HEAD` into this box-local file. Missing or
@@ -1206,9 +1252,12 @@ def render_clock_section(infos, ntp, now_utc):
         pi_status = '<span style="color:#f95">NTP service not active</span>'
 
     def set_btn(target, title):
-        return (f'<button type="button" class="tbtn" data-target="{target}" '
-                f'title="{title}">set from your device</button>'
-                '<span class="tresult"></span>')
+        # F50: writing a clock is an admin action — the button (and with it the
+        # whole manual-sync column) is absent from the public page.
+        return admin_only(
+            f'<button type="button" class="tbtn" data-target="{target}" '
+            f'title="{title}">set from your device</button>'
+            '<span class="tresult"></span>')
 
     now_txt = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
     trs = []
@@ -1256,7 +1305,7 @@ def render_clock_section(infos, ntp, now_utc):
     line = (f"system: time zone {htmllib.escape(ntp.get('tz', '-'))} &middot; "
             f"NTP service: {htmllib.escape(ntp.get('ntp', '-'))} &middot; "
             f"time synchronized: {htmllib.escape(ntp.get('synced', '-'))}")
-    return (table + MANUAL_SYNC_JS
+    return (table + admin_only(MANUAL_SYNC_JS)
             + f'\n<p style="font-size:11px;color:#575">{line}</p>')
 
 
@@ -2538,9 +2587,12 @@ def render_wlan_scan_html(scan, now_utc, iface):
             body = ('<table class="sortable" id="tbl-wlanscan" style="margin-top:3px">'
                     "<thead><tr><th>SSID</th><th>Signal</th><th>Kanal</th></tr></thead>"
                     f"<tbody>{''.join(trs)}</tbody></table>")
-    btn = ('<div style="margin-top:4px"><button id="wlan-scan-btn" class="tbtn">'
-           'Scan WLANs</button> <span id="wlan-scan-msg" '
-           'style="color:#888;font-size:11px"></span></div>' + WLAN_SCAN_JS)
+    # F50: the trigger is a write action (it queues a scan on the host), so button
+    # and its JS are admin-area only; the last result list stays public (F51 will
+    # decide how much of that list the public page shows).
+    btn = admin_only('<div style="margin-top:4px"><button id="wlan-scan-btn" class="tbtn">'
+                     'Scan WLANs</button> <span id="wlan-scan-msg" '
+                     'style="color:#888;font-size:11px"></span></div>' + WLAN_SCAN_JS)
     return (f'<div style="margin-top:6px;font-size:11px;line-height:1.5">{head}'
             + body + btn + "</div>")
 
@@ -3730,10 +3782,11 @@ def render_apt_source_html(st, now_utc, manual=None,
     (every candidate OK/NOK + ms, never "not probed") and the manual probe line
     + button — the button is only rendered where the box really has the F41
     candidate file, and it can only probe (see meshbox-apt-probe.py)."""
-    button = ('<div style="margin-top:4px"><button id="apt-probe-btn" class="tbtn">'
-              'Probe candidates now</button> <span id="apt-probe-msg" '
-              'style="color:#888;font-size:11px"></span></div>'
-              + APT_PROBE_JS) if os.path.isfile(candidates_file) else ""
+    # F50: the probe posts to a write endpoint, so it is admin-area only.
+    button = admin_only('<div style="margin-top:4px"><button id="apt-probe-btn" class="tbtn">'
+                        'Probe candidates now</button> <span id="apt-probe-msg" '
+                        'style="color:#888;font-size:11px"></span></div>'
+                        + APT_PROBE_JS) if os.path.isfile(candidates_file) else ""
     if not st:
         return ('<div class="none">no package-source record yet '
                 '(run meshbox-apt-proxy-select.sh in the window)</div>' + button)
@@ -4316,6 +4369,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
              font-family:'Courier New',monospace; font-size:11px; padding:2px 8px; cursor:pointer; }}
     .tbtn:hover {{ background:#7f7; color:#000; }}
     .tresult {{ color:#575; font-size:11px; margin-left:6px; }}
+    /* F50: the admin area (mTLS listener :8443) labels itself; this element is
+       inserted only in the admin variant, never on the public page. */
+    .area-badge {{ display:inline-block; margin:0 0 6px; padding:1px 8px;
+                   border:1px solid #fd5; color:#fd5; font-size:11px;
+                   text-transform:uppercase; letter-spacing:1px; }}
     /* F30: signal stairs (▁..█) in the live SNR cell; dim steps = not reached */
     .sig {{ display:inline-block; font-size:12px; line-height:1; letter-spacing:-1px;
             vertical-align:middle; white-space:nowrap; }}
@@ -4561,12 +4619,17 @@ def keymap_bar_html():
                     + htmllib.escape(str(km["detail"])) + ')</span>')
     else:
         txt = '<span style="color:#575">no node lookup data yet</span>'
+    # F50: the updater POSTs to a root helper on the box, so button, its result
+    # span and its JS are admin-area only. The status text (when the map was last
+    # fetched) is read-only information and stays public.
     return ('<div class="sub" style="margin:6px 0 2px">' + txt
-            + ' <button type="button" class="tbtn" id="keymap-btn"'
-            ' title="Fetch the public map.meshcore.io node list (~19 MB) and refresh the node key map">'
-            '&#8635; Update node lookup data</button>'
-            + ' <span class="tresult" id="keymap-msg"></span></div>\n'
-            '/*__KEYMAPJS__*/')
+            + admin_only(' <button type="button" class="tbtn" id="keymap-btn"'
+                         ' title="Fetch the public map.meshcore.io node list (~19 MB)'
+                         ' and refresh the node key map">'
+                         '&#8635; Update node lookup data</button>'
+                         ' <span class="tresult" id="keymap-msg"></span>'
+                         '/*__KEYMAPJS__*/')
+            + "</div>\n")
 
 
 # F46: the SNR stair and its dB number live in separate cells — with one cell
@@ -4848,19 +4911,36 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
         version_footer=version_footer_html())
     page = page.replace("/*__SORTJS__*/", SORT_JS)
     page = page.replace("/*__KEYMAPJS__*/", KEYMAP_JS)
-    # F22: atomic publish — write a sibling .tmp then os.replace() so a browser
-    # refreshing mid-write never sees a half-written page (same pattern as the
-    # state files). Keep the mode of the existing target (installed 666 so the
-    # engine user can replace it and nginx can still read it).
-    tmp = HTML_OUT + ".tmp"
+    # F50: split into the two areas. The JS placeholders are substituted BEFORE
+    # the split, so the admin-only JS sits inside the marked regions and leaves
+    # the public page together with its button — the public page never mentions
+    # a write endpoint (checked by test-f50).
+    public_page, admin_page = split_admin_areas(page)
+    if PAGE_MODE == "admin":
+        targets = [(HTML_OUT, admin_page)]
+    elif PAGE_MODE == "public":
+        targets = [(HTML_OUT, public_page)]
+    else:
+        targets = [(HTML_OUT, public_page), (admin_out_path(), admin_page)]
+    for path, body in targets:
+        publish_page(path, body)
+
+
+def publish_page(path, page):
+    """F22: atomic publish — write a sibling .tmp then os.replace() so a browser
+    refreshing mid-write never sees a half-written page (same pattern as the
+    state files). Keep the mode of the existing target (installed 666 so the
+    engine user can replace it and nginx can still read it). F50: used for both
+    page areas."""
+    tmp = path + ".tmp"
     try:
-        mode = os.stat(HTML_OUT).st_mode & 0o777
+        mode = os.stat(path).st_mode & 0o777
     except OSError:
         mode = 0o644
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(page)
     os.chmod(tmp, mode)
-    os.replace(tmp, HTML_OUT)
+    os.replace(tmp, path)
 
 
 def main():
@@ -5033,7 +5113,11 @@ def main():
         + (f"; {reboot_tag_txt}" if reboot_tag_txt else "")
         + (f"; {apt_tag_txt}" if apt_tag_txt else "")
         + (f"; {apt_probe_txt}" if apt_probe_txt else "")
-        + (f"; {wlan_txt}" if wlan_txt else ""))
+        + (f"; {wlan_txt}" if wlan_txt else "")
+        # F50: the second page area is named at the very END of this line so the
+        # classic "wrote <public page>; …" part keeps its exact shape (test-f23
+        # pins that substring) while an operator still sees both files.
+        + (f"; admin page {admin_out_path()}" if PAGE_MODE == "both" else ""))
     # F37: now - and only now - the requested reboot actually goes out, after the
     # page, the state files and this log line are on disk. Everything after this
     # line races with the shutdown, so nothing else may follow.

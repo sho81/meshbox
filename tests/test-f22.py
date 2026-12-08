@@ -39,10 +39,16 @@ def check(name, ok):
 # --- t1: static pattern check on the write_html body -----------------------
 m = re.search(r"def write_html\(.*?\n(?=\ndef )", src, re.S)
 body = m.group(0) if m else ""
-check("t1 write_html uses tmp + os.replace, no direct open(HTML_OUT, 'w')",
-      'os.replace(tmp, HTML_OUT)' in body
-      and 'HTML_OUT + ".tmp"' in body
-      and not re.search(r'open\(\s*HTML_OUT\s*,\s*["\']w', body))
+# F50 moved the atomic write into publish_page() because one run now publishes
+# two page areas. The F22 contract is unchanged: nothing may ever write the
+# published file directly, and the helper must keep tmp + os.replace.
+pub = re.search(r"def publish_page\(.*?\n(?=\ndef )", src, re.S)
+pub_body = pub.group(0) if pub else ""
+check("t1 publishing uses tmp + os.replace, no direct open(HTML_OUT, 'w')",
+      'os.replace(tmp, path)' in pub_body
+      and 'path + ".tmp"' in pub_body
+      and 'publish_page(' in body
+      and not re.search(r'open\(\s*HTML_OUT\s*,\s*["\']w', src))
 
 # --- load the engine as a module (pyserial-free path only used below) ------
 mod = types.ModuleType("engine")

@@ -41,7 +41,8 @@ window run cannot be the first time these files are read by anything.
        records keep "not probed"; manual probe line + gated button
   t29  F48 engine: manual-probe cron tag fires exactly once per probed_utc
   t30  F48 service: powerless by scan (no apt call, no drop-in path), non-root
-       unit, proxy routes point at 8091, single-flight + 60 s cooldown
+       unit, the 8091 route exists only on the F50 admin listener,
+       single-flight + 60 s cooldown
   t31  F48 service: live run — POST /apt-probe probes, sidecar lands, the
        second press inside the cooldown is refused (429)
 
@@ -132,11 +133,12 @@ APT_PATH, APT_TMPL = artifact("apt.conf.d-99-meshbox-hamcache")
 PROBE_PATH, PROBE = artifact("meshbox-apt-probe.py")      # F48 button service
 UNIT_PATH, UNIT = artifact("meshbox-apt-probe.service")   # F48 unit
 NGINX_PATH, NGINX = artifact("nginx-sites-enabled-default.conf")
+ADMIN_NGINX_PATH, ADMIN_NGINX = artifact("nginx-mesh-admin.conf")   # F50 admin listener
 check("t0 all F41+F48 artifacts exist",
       all(p for p in (CAND_PATH, CACHE_PATH, NFT_PATH, SEL_PATH, APT_PATH,
-                      PROBE_PATH, UNIT_PATH, NGINX_PATH)),
+                      PROBE_PATH, UNIT_PATH, NGINX_PATH, ADMIN_NGINX_PATH)),
       str([CAND_PATH, CACHE_PATH, NFT_PATH, SEL_PATH, APT_PATH,
-           PROBE_PATH, UNIT_PATH, NGINX_PATH]))
+           PROBE_PATH, UNIT_PATH, NGINX_PATH, ADMIN_NGINX_PATH]))
 
 # ------------------------------------------------------------- t1/t2 candidates
 entries = []
@@ -638,9 +640,11 @@ check("t30 single-flight + 60 s cooldown are in the service",
       "acquire(blocking=False)" in probe_code
       and re.search(r'MIN_GAP_S.*"60"', probe_code) is not None
       and "429" in probe_code and "409" in probe_code, "")
-check("t30 nginx proxies POST /apt-probe to the second service, roomy timeout",
-      "location = /apt-probe" in NGINX and "127.0.0.1:8091" in NGINX
-      and "proxy_read_timeout 15s" in NGINX, "")
+check("t30 the /apt-probe route exists with a roomy timeout — on the admin listener (F50)",
+      "location = /apt-probe" in ADMIN_NGINX and "127.0.0.1:8091" in ADMIN_NGINX
+      and "proxy_read_timeout 15s" in ADMIN_NGINX
+      # F50: the public :80 server must not carry the route at all
+      and "location = /apt-probe" not in NGINX, "")
 check("t30 the engine still never probes: it only reads the two JSON files",
       "create_connection" not in open(ENGINE, encoding="utf-8").read()
       and 'load_apt_manual_probe()' in open(ENGINE, encoding="utf-8").read(), "")

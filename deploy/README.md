@@ -22,16 +22,97 @@ files **next to the script on the box**, none of it in git:
    the USB tables/watchdog and the F24 time-sync targets follow automatically.
 3. Serve the page from its own dir (`"www_dir"`, e.g. `/var/www/mesh`) so an
    existing web app keeps the document root. Web examples in this folder:
-   `nginx-sites-enabled-default.conf` (nginx) and
-   `lighttpd-mesh-dashboard.conf` (lighttpd: alias + `/settime` proxy,
-   needs `lighty-enable-mod proxy`).
-4. Optional: `mesh-time-sync.service` + the `/settime` proxy enable the
-   browser-driven "set this clock" buttons (loopback service on 8090).
+   `nginx-sites-enabled-default.conf` (nginx, public page on :80) and
+   `lighttpd-mesh-dashboard.conf` (lighttpd: alias for the public page).
+   Since F50 neither file proxies a write endpoint — see the admin section below.
+4. Optional: `mesh-time-sync.service` + the **mTLS admin listener** (F50,
+   `nginx-mesh-admin.conf`) enable the browser-driven "set this clock" buttons
+   (loopback service on 8090, reached only through :8443).
 5. The embedding `index.html` is per-box (title/header/ASCII art = branding).
    The ASCII art block is optional — omit the `<pre>` block when there is none.
 
 Identity/branding strings (callsigns, station names, QRGs) stay on the box;
 this repo only carries the mechanism and these placeholders.
+
+## Public page vs. admin area (F50)
+
+One engine run publishes **two page areas**: the public page (`neighbors.html`,
+served on :80, may be read from Hamnet) and the admin page
+(`neighbors-admin.html`, the sibling in the same directory). Write controls are
+wrapped in `admin_only()` and therefore exist only in the admin variant; the
+four write endpoints are served **only** on the mTLS listener :8443. On :80 a
+POST to `/settime`, `/keymap-update`, `/wlan-scan` or `/apt-probe` answers 404 —
+from the LAN exactly as from Hamnet. That is deliberate: one certificate-free
+side door makes the certificate optional.
+
+Artifacts (install on **both** boxes, same files):
+
+| File | Installs as | Purpose |
+| --- | --- | --- |
+| `nginx-mesh-admin.conf` | `/etc/nginx/sites-available/meshbox-admin` + symlink into `sites-enabled/` | the :8443 server: client certificate mandatory, our CA, CRL, `X-Admin-DN` to the backend |
+| `nginx-mesh-admin-http.conf` | `/etc/nginx/conf.d/meshbox-admin.conf` | `log_format meshadmin` + `limit_conn_zone` (not allowed inside `server{}`) |
+| `nginx-sites-enabled-default.conf` | the box's default site | public :80 server — **no** write route any more |
+| `lighttpd-mesh-dashboard.conf` | `/etc/lighttpd/conf-available/95-mesh-dashboard.conf` | public page alias on lighttpd boxes — **no** write route any more |
+| `meshbox-pki.sh` | run on the operator workstation (never on a box) | CA, box certificate, client certificates, revocation, CRL |
+
+Order for a new box: `meshbox-pki.sh server <box-name> IP:<addr> [IP:<addr2> DNS:<name>.local]` →
+`meshbox-pki.sh deploy-server <ssh-host> <ssh-user> <box-name>` (installs
+`/etc/meshbox/pki/{ca.crt,ca.crl,box.crt,box.key}`, key `root:www-data 640`) →
+install the two nginx files → `nginx -t && systemctl reload nginx` →
+`meshbox-pki.sh client "<CN>" ["<CN2>" ...]` for the admin devices in one run and import the
+PKCS#12 files (passwords are asked interactively, one per device; they never go into a
+file or a commit).
+
+The SAN list matters: OpenSSL 3 (both boxes) verifies a server certificate by
+**subjectAltName**, a CN alone is refused — so pass every address the box is
+actually reached by (LAN, Hamnet forward, mDNS name, and `IP:127.0.0.1` for the
+drill's loopback check). Those addresses stay in the local PKI directory, never
+in this repo (`tests/test-f50.py` t48 checks the artifacts).
+
+Password discipline is enforced by the tool, not by good intentions: every password
+is typed twice, at least 8 characters, and a password that was already used in the
+same run — including the CA passphrase, which is the value people re-type by habit —
+is refused **before** any key or CSR is generated. Box keys carry no password: nginx
+has to read them on reload, so they are protected by ownership (`root:www-data 640`)
+and by ssh as the transport, not by a passphrase the master process could not answer.
+
+**Why nginx on a lighttpd box too:** measured 2026-12-08 — lighttpd 1.4.69 does
+client certificates *and* CRLs correctly, but it cannot pass the verified client
+DN to the backend, so the write audit would lose *who* acted. nginx hands over
+`$ssl_client_s_dn`. Both nginx versions on our boxes speak ECDSA P-256.
+
+Pitfalls, both measured:
+
+* **Port :8443 collides with an example** — `89-skyaware.conf` (second box) ships
+  a commented HTTPS block for :8443. Enabling it makes lighttpd bind the admin
+  port. Keep the comment as a warning in both web artifacts.
+* **Backups must stay out of `sites-enabled/`** — it is included with a wildcard;
+  a `meshbox-admin.bak-…` becomes a second server block and nginx refuses to
+  start (same trap as the default site's `default_server`). Check config and
+  reload in **one** command (`nginx -t && systemctl reload nginx`, likewise
+  `lighttpd -tt -f /etc/lighttpd/lighttpd.conf && systemctl reload lighttpd`) —
+  never chained with `;`, or a broken config is reloaded anyway.
+* **Admin page readability** — the engine writes the admin variant with the mode
+  of the existing target (644 on a fresh install); after the first F50 run check
+  that the web-server user can read it, and never put it under `/root` (lighttpd
+  answers 403 there even with a valid certificate).
+
+Revocation: `meshbox-pki.sh revoke <serial|crt>` re-issues `ca.crl`; copy it to
+both boxes and reload. That is the whole emergency path (target < 5 min). A CA
+swap is only needed if the CA itself is compromised. Leaf certificates live 395
+days — rotate before they expire. The NAS copy of `PKI_DIR` is the whole recovery
+set: CA key (openssl stores it encrypted), `index.txt`/`serial`/`crlnumber` + CRL,
+every certificate, and the PKCS#12 files — which already are the client keys,
+sealed with their device passwords. The leaf keys of the **boxes** are deliberately
+not archived anywhere: `server <box> <SAN...>` + `deploy-server` re-creates them in
+a few minutes and needs no secret, so an encrypted archive of our own would only
+add a fourth passphrase and a lockout failure mode. ARRL/LoTW certificates are not accepted as a
+client credential (RSA-1024 vs. Security level 2 on both boxes, and a worldwide
+root would make every ARRL member an admin).
+
+Key material, CA, CRL and the PKI directory belong on the workstation and in the
+NAS backup — **never in this repo**; `tests/test-f50.py` scans the tree for
+certificate/key blocks and for device addresses in the F50 artifacts.
 
 ## Package source over Hamnet (F41)
 

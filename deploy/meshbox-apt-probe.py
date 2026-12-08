@@ -95,6 +95,24 @@ class Handler(BaseHTTPRequestHandler):
                          % (datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                             fmt % args))
 
+    def _admin_id(self):
+        """F50: WHO was allowed to reach this service. X-Admin-DN /
+        X-Admin-Serial are set by nginx on the mTLS admin listener (:8443) after
+        the client certificate has been verified against our CA — the public :80
+        server has no route to this port, so the header cannot be forged from
+        outside. A request without it comes from the box itself (self-test)."""
+        dn = (self.headers.get("X-Admin-DN") or "").strip()
+        serial = (self.headers.get("X-Admin-Serial") or "").strip()
+        if not dn:
+            return "admin=local"
+        return 'admin="%s" serial=%s' % (dn, serial or "-")
+
+    def log_request(self, code="-", size="-"):
+        # F50 audit: the identity of the verified certificate holder is part of
+        # every access line of a write service.
+        self.log_message('"%s" %s %s %s', self.requestline or "-", code, size,
+                         self._admin_id())
+
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
         self.send_response(code)

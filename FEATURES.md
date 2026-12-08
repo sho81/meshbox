@@ -1,4 +1,4 @@
-# Feature history (F1–F49)
+# Feature history (F1–F50)
 
 F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -1224,3 +1224,80 @@ dedup/errors, scan block states, flap tag once-per-change, the forbidden-word sc
 mock run** of the helper core proving password-via-stdin-only and secret-free output, and a
 live service run for queue/single-flight/429/404). `test-f47` pin 48→49. `MESHBOX_VERSION` →
 **1.49.0**.
+
+## F50 · Two page areas: public read on :80, every write behind an mTLS admin listener on :8443 — introduced 2026-12-08
+
+The dashboard had one server and one page, so "make the page readable from Hamnet" and "the
+page can set the system clock" were the same question. Four write controls hung on it: F24
+(`POST /settime`, per clock row), F31 (`/keymap-update`), F49 (`/wlan-scan`), F48
+(`/apt-probe`). F50 splits the areas and protects the write half **cryptographically, not by
+IP** — an address allowlist would have made Hamnet and LAN two different rule sets and broken
+the first time an address moves.
+
+**One render, two areas.** `admin_only()` wraps markup in `<!--F50-ADMIN-START/END-->`,
+`split_admin_areas()` returns both variants of a single render pass (no second template world,
+no second read of the devices), and `publish_page()` publishes atomically (`.tmp` +
+`os.replace`, mode preserved — the F22 contract, now per file). The admin page is the sibling
+`neighbors-admin.html`, and `admin_out_path()` derives it from `HTML_OUT`, so `www_dir` on a
+box or a redirected path in a test moves both areas together. `<body data-area="public|admin">`
+plus a visible *admin area* badge say which variant a browser is looking at.
+`PAGE_MODE=admin|public` publishes a single variant at `HTML_OUT` (harness knob); the default
+`both` is what the cron minute does, and the cron log names the second file at the very end so
+the classic `wrote <page>; …` substring stays intact.
+
+**The write endpoints are gone from :80 — not "protected", gone.** `nginx-sites-enabled-default.conf`
+and `lighttpd-mesh-dashboard.conf` carry no route to 8090/8091 any more: a POST to any of the
+four paths answers **404**, from the LAN exactly as from Hamnet. A route that is "protected
+twice, once free" would make the client certificate optional. The loopback services themselves
+are untouched (self-tests, cron markers) and stay unreachable from outside because they bind
+127.0.0.1.
+
+**Admin area: nginx on :8443, the same artifact on both boxes.**
+`nginx-mesh-admin.conf` (+ `nginx-mesh-admin-http.conf` for `log_format`/`limit_conn_zone`):
+`ssl_verify_client on`, `ssl_client_certificate /etc/meshbox/pki/ca.crt`, `ssl_crl`,
+`proxy_set_header X-Admin-DN $ssl_client_s_dn` (+ serial), `limit_conn meshadmin 8`. Not 443:
+on the second box :443 belongs to stunnel4 (gmap planemap), and two boxes differing only in a port
+number are the classic "works on one side only". Chosen by measurement, not taste — the
+disposable lighttpd spike on the second box showed lighttpd 1.4.69 does client certificates and CRL
+correctly (`ssl.verifyclient.ca-file` / `.enforce` / `.ca-crl-file`, revoked ⇒ `certificate
+revoked`) but **cannot pass the client DN to the backend**, so the write audit would lose
+*who* acted; nginx serves :8443 on both boxes instead. Pitfall recorded in both artifacts:
+`89-skyaware.conf` ships a commented HTTPS example on :8443 — enabling it collides with this
+listener.
+
+**Own CA, one year, revocation by CRL.** `deploy/meshbox-pki.sh` (the only PKI artifact in the
+repo — no key, certificate or CA ever goes in): Ed25519 CA (offline, passphrase-protected,
+index-based so a CRL is possible), 395-day leaf certificates, box certificate per box, one
+client certificate per admin device with PKCS#12 for import, `sign-csr` for keys generated on
+the device, `revoke <serial|crt>` + re-issued `ca.crl` as the whole emergency path (target
+< 5 min, no CA swap — a CA swap is only for a compromised CA). The NAS copy of the
+workshop is the whole recovery set: the CA key (openssl stores it encrypted), `index.txt`
+/`serial`/`crlnumber` + CRL, every certificate and the PKCS#12 files — which already are
+the client keys, sealed with their device passwords. The **box** leaf keys are deliberately
+not archived anywhere: `server` + `deploy-server` re-creates them in a few minutes and needs
+no secret, so an encrypted archive of our own would only add a fourth passphrase and a
+lockout failure mode to protect the cheapest thing in this PKI. No passphrase or password ever
+appears in argv, and a password is checked before anything is signed: typed twice, at least
+8 characters, never a value already used in the same run — the CA passphrase included, which
+is exactly the value people re-type by habit for a device password. Box keys carry no
+passphrase: nginx has to read them on reload, so they are protected by `root:www-data 640`
+and by the ssh transport, not by a question the master process could never answer.
+ARRL/LoTW certificates stay refused as a client credential (RSA-1024 roots vs.
+Security level 2 on both boxes; a worldwide root would make every ARRL member an admin).
+
+**Audit names the certificate holder.** Both write services log
+`admin="CN=…" serial=…` per request (`_admin_id()`), and `admin=local` for a request without
+the header — which is exactly the loopback self-test/cron-marker case. nginx' own access log
+carries the same DN/serial; refused handshakes land in its error log and never become a request.
+
+**Tests**: `tests/test-f50.py` — 48 checks in four layers: the *deployed* config shape (no
+write route on the public artifacts, mTLS + CRL + DN header on the admin artifact), the engine
+render (both areas published, public page free of all four endpoint words **and** of every
+`<button>`/`fetch()`, split proven subtraction-only, `PAGE_MODE` knobs), a **stdlib mTLS
+reproduction** (no certificate ⇒ handshake refused, foreign CA ⇒ refused, our certificate ⇒
+served, caller identified by the verified subject), and the PKI helper end to end (CA, box
+cert, client cert + PKCS#12, clientAuth EKU, revoke by serial, CRL content, revoked certificate
+fails `openssl verify`, no secret in argv) — plus the hygiene scans for key material and device
+addresses. `test-f22` follows the move into `publish_page()`, `test-f49` t14 accepts
+`>= 49`, and `test-f47` t1 drops its hard version pin (it follows the feature log now, so the
+next feature does not break it). `MESHBOX_VERSION` → **1.50.0**.

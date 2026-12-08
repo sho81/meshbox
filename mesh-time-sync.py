@@ -125,6 +125,28 @@ class Handler(BaseHTTPRequestHandler):
                          % (datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                             fmt % args))
 
+    def _admin_id(self):
+        """F50: WHO was allowed to reach this service.
+
+        nginx sets X-Admin-DN / X-Admin-Serial on the mTLS admin listener (:8443)
+        after it has verified the client certificate against our CA, so the value
+        is not attacker-chosen: the public :80 server has no route to this port at
+        all, and everything else would have to speak to loopback from the box
+        itself. A request without the header is exactly that — a self-test or a
+        cron marker on the box — and is logged as local."""
+        dn = (self.headers.get("X-Admin-DN") or "").strip()
+        serial = (self.headers.get("X-Admin-Serial") or "").strip()
+        if not dn:
+            return "admin=local"
+        return 'admin="%s" serial=%s' % (dn, serial or "-")
+
+    def log_request(self, code="-", size="-"):
+        # F50 audit: every request that got this far names the authenticated
+        # identity. A rejected handshake never becomes a request at all — it
+        # lands in nginx' error log instead.
+        self.log_message('"%s" %s %s %s', self.requestline or "-", code, size,
+                         self._admin_id())
+
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
         self.send_response(code)
