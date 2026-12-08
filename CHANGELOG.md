@@ -6,6 +6,30 @@ engine comments and test file names.
 
 ## 2026-12-08
 
+- F49 is new: **Radio devices (ESP32) on the page — plus an on-demand WLAN scan
+  and an SSH-only connect helper.** The engine now asks every MeshCom port
+  `--wifistat` (read-only, inside the flock window; 4.40a's three `;`-lines are
+  parsed per key, the misaligned detail line included) and renders a section
+  `Station · USB · Rolle · WLAN · SSID · IPv4 · RSSI` right after Network
+  interfaces: up green, **down red** ("last disconnect … ago" from uptime −
+  `last_disc_ms`), no answer = `unknown`, and MeshCore repeaters show `— kein
+  WLAN (Repeater-FW)` instead of a hole. SSID list at a site: button → `POST
+  /wlan-scan` → the 8090 loopback service queues a one-shot marker (F24 pattern,
+  60 s cooldown, pending marker answers "already queued") → engine runs
+  `nmcli dev wifi list --rescan yes` next minute (SIGNAL is NM quality %, not
+  dBm; BSSes deduped to strongest) → `wlan-scan.json` + age on the page. A box
+  without a working WLAN interface renders the honest line and no button.
+  **Connecting a chip stays SSH-only** (`deploy/meshbox-wifi-set.sh`: blind
+  `read -rs` or `--from-nm` PSK, never an argument, stdin-only to the serial
+  core, `--setssid/--setpwd/--save` inside the flock, journal free of secrets);
+  the browser path cannot touch a radio — t11 greps engine/service/proxy
+  artifacts for `setpwd|setssid|wifiset`, and the engine never calls the
+  (PSK-leak-unresolved) `--wifiset` at all. Cron-ok line gets a `wlan-dev` tag
+  only on state change. Suite `tests/test-f49.py` (39 checks, incl. pty mock of
+  the helper and a live service run); `MESHBOX_VERSION` → **1.49.0**.
+  Side catch from the sdr deploy: lighttpd answers **body-less POSTs with 411**
+  (nginx is lenient) — all three dashboard buttons now send `body: ''`
+  (settime already did); on sdr the keymap button would have hit this latent.
 - F48 is new: **Kandidaten-Vollsonde — every apt candidate is probed and shows
   OK/NOK with answer time, plus a manual probe button.** The selector no longer
   short-circuits: each run touches every candidate in `/etc/meshbox/apt-proxy.conf`,

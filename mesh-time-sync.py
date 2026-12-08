@@ -65,6 +65,18 @@ KEYMAP_MIN_GAP_S = 15 * 60                         # not a click-happy endpoint
 KEYMAP_RUN = {"proc": None}                        # single-flight guard
 KEYMAP_LOCK = threading.Lock()
 
+# F49: WLAN scan queue (dashboard button). The service itself scans NOTHING — it
+# leaves a one-shot marker that the engine (the owner of the interfaces) picks up
+# in its next run, same pattern as the F24 settime marker. Paths env-overridable
+# for the tests; cooldown 60 s like F48 (one radio scan per press is the whole
+# cost, but a click-happy visitor should not queue work per click).
+WLAN_SCAN_REQUEST = os.environ.get("MESHBOX_WLAN_SCAN_REQUEST",
+                                   "/var/lib/meshcore/wlan-scan-request.json")
+WLAN_SCAN_STAMP = os.environ.get("MESHBOX_WLAN_SCAN_STAMP",
+                                 "/var/lib/meshcore/.wlan-scan-last")
+WLAN_SCAN_MIN_GAP_S = int(os.environ.get("MESHBOX_WLAN_SCAN_MIN_GAP_S", "60"))
+WLAN_SCAN_LOCK = threading.Lock()
+
 
 def queue_serial_request(target, epoch_s, now_dt):
     """Atomically write the F24 marker so the engine run applies it. Returns path."""
@@ -168,9 +180,44 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, subprocess.SubprocessError) as e:
             sys.stderr.write("keymap: status write failed: %s\n" % e)
 
+    def handle_wlan_scan(self):
+        # F49: "Scan WLANs" button. Accepted = marker written (the engine scans
+        # in its next run, the page shows the result a minute later). A marker
+        # still pending means the request cannot be lost, only queued once.
+        with WLAN_SCAN_LOCK:
+            if os.path.isfile(WLAN_SCAN_REQUEST):
+                return self._json(202, {"ok": True, "queued": True,
+                                        "note": "scan already queued"})
+            try:
+                last = os.path.getmtime(WLAN_SCAN_STAMP)
+            except OSError:
+                last = 0.0
+            gap = time.time() - last
+            if gap < WLAN_SCAN_MIN_GAP_S:
+                why = "last scan %d s ago (min %d s)" % (int(gap),
+                                                         WLAN_SCAN_MIN_GAP_S)
+                sys.stderr.write("wlan-scan: refused (%s)\n" % why)
+                return self._json(429, {"ok": False, "skipped": True,
+                                        "reason": why})
+            try:
+                os.makedirs(os.path.dirname(WLAN_SCAN_REQUEST), exist_ok=True)
+                tmp = WLAN_SCAN_REQUEST + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump({"requested": int(time.time())}, f)
+                os.replace(tmp, WLAN_SCAN_REQUEST)
+                open(WLAN_SCAN_STAMP, "a").close()
+            except OSError as e:
+                return self._json(500, {"ok": False,
+                                        "error": "queue write failed: %s" % e})
+        sys.stderr.write("wlan-scan: queued -> %s\n" % WLAN_SCAN_REQUEST)
+        return self._json(202, {"ok": True, "queued": True,
+                                "note": "result within ~1 min on the page"})
+
     def do_POST(self):
         if self.path == "/keymap-update":
             return self.handle_keymap()
+        if self.path == "/wlan-scan":
+            return self.handle_wlan_scan()
         if self.path != "/settime":
             return self._json(404, {"ok": False, "error": "not found"})
         try:

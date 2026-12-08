@@ -208,7 +208,7 @@ USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 #      deployments; MAJOR is reserved for breaking changes of the config or
 #      state-file formats. Bump it here with each feature; the page footer,
 #      FEATURES.md and CHANGELOG.md must agree with it.
-MESHBOX_VERSION = "1.48.0"
+MESHBOX_VERSION = "1.49.0"
 MESHBOX_REPO_URL = "https://github.com/sho81/meshbox"
 # Full git hash of what is deployed: the box has no repo checkout, so the
 # deploy step writes `git rev-parse HEAD` into this box-local file. Missing or
@@ -403,6 +403,16 @@ CLOCK_SKEW_WARN_S = 120
 # flock and verifies immediately). Requests older than this are dropped.
 SETTIME_REQUEST = os.path.join(STATE_DIR, "settime-request.json")
 SETTIME_MAX_AGE_S = 900
+# F49: the "WLAN scan" button queues a marker through the loopback service
+# (mesh-time-sync.py) — same one-shot pattern as F24's settime marker. The engine
+# consumes it in the next run and takes one SSID snapshot via nmcli; the cooldown
+# (60 s) lives service-side, here only the consumption discipline. The snapshot
+# goes to wlan-scan.json, apart from the selection books — like F48's sidecar.
+WLAN_SCAN_REQUEST = os.path.join(STATE_DIR, "wlan-scan-request.json")
+WLAN_SCAN_STATE = os.path.join(STATE_DIR, "wlan-scan.json")
+# Sentinel for the cron-ok tag: the state text of the radio chips' WLAN status;
+# a tag fires only when it CHANGES (flaps visible, steady state quiet).
+WLAN_DEV_SENTINEL = os.path.join(STATE_DIR, ".wlan-dev-last")
 
 # PiUPS+ power section: the debug log to tail (live log on tmpfs since F16, see
 # note further down) and how many bytes of its tail to parse (~5 s at the
@@ -742,6 +752,46 @@ def read_response(ser, timeout_s=4.0):
     return buf.decode("utf-8", errors="replace")
 
 
+# F49: MeshCom 4.40a answers --wifistat with three `;`-separated [WIFI] lines
+# (`[WIFI];stat;up;rssi;-53;...` plus a detail line that is NOT pair-aligned with
+# the first). Fields are therefore pulled per key, never by splitting whole lines
+# into pairs; junk self-heals (missing key = absent = "unknown", pattern F32).
+# Deliberately parsed: state, signal, SSID, IP, channel, disconnect time — the
+# chip's console can also say things this page must never carry (see plan F49).
+WIFI_STAT_RE = re.compile(r"\[WIFI\];stat;(up|down|connecting|scanning|noconfig)\b")
+WIFI_INT_RES = {
+    "rssi": re.compile(r";rssi;(-?\d+)\b"),
+    "chan": re.compile(r";chan;(\d+)\b"),
+    "last_disc_ms": re.compile(r";last_disc_ms;(\d+)\b"),
+}
+WIFI_STR_RES = {
+    "ssid": re.compile(r";ssid;(.+?)(?:;[A-Za-z_][A-Za-z_0-9]*;|$)"),
+    "localip": re.compile(r";localip;([0-9.]+)\b"),
+}
+
+
+def parse_meshcom_wifistat(text):
+    """F49: parse a --wifistat reply -> dict (possibly with holes) or None when
+    no [WIFI] line came at all. None renders as "unknown" — never a guess."""
+    lines = [ln for ln in str(text or "").splitlines() if "[WIFI]" in ln]
+    if not lines:
+        return None
+    blob = "\n".join(lines)
+    out = {}
+    m = WIFI_STAT_RE.search(blob)
+    if m:
+        out["stat"] = m.group(1)
+    for key, rx in WIFI_INT_RES.items():
+        m = rx.search(blob)
+        if m:
+            out[key] = int(m.group(1))
+    for key, rx in WIFI_STR_RES.items():
+        m = rx.search(blob)
+        if m and m.group(1).strip():
+            out[key] = m.group(1).strip()
+    return out
+
+
 def send_cmd(ser, cmd, timeout_s=4.0):
     """Send one CLI command and return its raw reply text."""
     ser.reset_input_buffer()
@@ -929,6 +979,16 @@ def probe_port(port, serial_mod, now_utc=None, manual=None):
                 # F32: heard-stations list for the MeshCom Neighbors table
                 # (12 h device window; we keep our own all-time state).
                 res["mh_rows"] = parse_meshcom_mheard(send_cmd(ser, "--mheard", 8.0))
+
+                # F49: the ESP32 is itself a WLAN client — its link state, SSID,
+                # IP and signal belong on the page. Read-only query inside the
+                # same flock window (~1.5 s); the engine NEVER touches the chip's
+                # WLAN configuration (test-f49 scans for the forbidden words).
+                res["wlan"] = parse_meshcom_wifistat(send_cmd(ser, "--wifistat", 6.0))
+                if res["wlan"] is not None and mu:
+                    # "down since ~" needs the device uptime as the reference
+                    # clock: last_disc_ms is measured from the chip's boot.
+                    res["wlan"]["uptime_s"] = int(mu.group(1)) // 1000
             else:
                 res["details"] = "- (unrecognized reply)"
     except Exception as e:                   # USB glitch / device vanished mid-probe
@@ -2275,6 +2335,269 @@ def net_heal_tag(st, now_utc, cfg=None):
     return f"net-heal {iface} recovered {int(st.get('down_last_s') or 0)} s{act}"
 
 
+# F49: WLAN snapshot of the radio chips plus an on-demand SSID scan of the box.
+# Two sources, deliberately apart: the CHIP answers over the serial console
+# (--wifistat, every minute inside the flock window), the SSID LIST can only come
+# from the Pi (4.40a has no console scan) — and only on a button press, never on
+# a minute timer on a connected interface. The marker pattern is F24's; scanning
+# itself never enables or reconfigures any radio (F36's assumptions stay intact).
+WLAN_SCAN_TIMEOUT_S = 15
+
+
+def find_wifi_iface(sys_net="/sys/class/net"):
+    """The box's WLAN interface in operstate "up", or None. Detected via
+    /sys/.../phy80211 — the old /sys/.../wireless symlink does not exist for
+    fullMAC/cfg80211 devices on either Pi family (measured 2026-12-08)."""
+    try:
+        names = sorted(os.listdir(sys_net))
+    except OSError:
+        return None
+    for n in names:
+        if not os.path.isdir(os.path.join(sys_net, n, "phy80211")):
+            continue
+        try:
+            with open(os.path.join(sys_net, n, "operstate"), encoding="utf-8") as f:
+                if f.read().strip() == "up":
+                    return n
+        except OSError:
+            continue
+    return None
+
+
+def consume_wlan_scan_request(path=WLAN_SCAN_REQUEST):
+    """True when a scan request was pending. The marker is ALWAYS removed here —
+    same one-shot discipline as the F24 settime marker (junk is not retried)."""
+    try:
+        os.remove(path)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        log(f"warning: could not remove {path}: {e}")
+        return False
+
+
+def run_wlan_scan(iface, state_path=WLAN_SCAN_STATE, nmcli="nmcli",
+                  timeout_s=WLAN_SCAN_TIMEOUT_S, now_utc=None):
+    """One SSID snapshot via `nmcli dev wifi list --rescan yes`. SIGNAL here is
+    NM's 0..100 quality, NOT dBm (measured) — shown as %. Several BSSes of one
+    SSID collapse to the strongest: at a site one asks which networks EXIST.
+    Written atomically (pattern F22); the result's age is its own truth."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    best = {}
+    err = None
+    try:
+        p = subprocess.run([nmcli, "-t", "-f", "SIGNAL,CHAN,SSID", "dev", "wifi",
+                            "list", "--rescan", "yes"],
+                           capture_output=True, text=True, timeout=timeout_s)
+        if p.returncode != 0:
+            err = ((p.stderr or "").strip() or f"nmcli rc={p.returncode}")[:200]
+        for ln in (p.stdout or "").splitlines():
+            parts = ln.strip().split(":", 2)
+            if len(parts) != 3 or not parts[2]:
+                continue
+            sig, chan, ssid = parts
+            try:
+                sig = int(sig)
+            except ValueError:
+                sig = None
+            cur = best.get(ssid)
+            if cur is None or (sig is not None and (cur.get("signal") is None
+                                                    or sig > cur["signal"])):
+                best[ssid] = {"ssid": ssid, "signal": sig, "chan": chan or None}
+    except (OSError, subprocess.SubprocessError) as e:
+        err = str(e)[:200]
+    payload = {"schema": 1,
+               "scanned_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "iface": iface,
+               "ssids": sorted(best.values(), key=lambda s: s["ssid"]),
+               "error": err}
+    try:
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        tmp = state_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, state_path)
+    except OSError as e:
+        log(f"warning: wlan-scan state write failed: {e}")
+    return payload
+
+
+def load_wlan_scan(path=WLAN_SCAN_STATE):
+    """F49: the last scan snapshot; {} when there is none yet (loader discipline
+    as everywhere: missing/corrupt = the section explains itself, no crash)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def wlan_dev_tag(infos):
+    """F49: cron-ok tag when the set of radio-chip WLAN states CHANGES — flaps
+    land in the log without shouting every minute (sentinel file pattern .keymap-last)."""
+    bits = []
+    for info in infos:
+        if info.get("role") != "meshcom":
+            continue
+        w = info.get("wlan") or {}
+        st = w.get("stat") or "unknown"
+        rss = w.get("rssi")
+        bits.append(os.path.basename(info.get("port") or "?") + "=" + st
+                    + (f"({rss} dB)" if st == "up" and rss is not None else ""))
+    if not bits:
+        return None
+    now_txt = " ".join(bits)
+    prev = None
+    try:
+        with open(WLAN_DEV_SENTINEL, encoding="utf-8") as f:
+            prev = f.read().strip()
+    except OSError:
+        pass
+    if prev == now_txt:
+        return None
+    try:
+        tmp = WLAN_DEV_SENTINEL + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(now_txt)
+        os.replace(tmp, WLAN_DEV_SENTINEL)
+    except OSError:
+        pass
+    return "wlan-dev " + (f"{prev} -> " if prev else "") + now_txt
+
+
+WLAN_SCAN_JS = """
+<script>
+(function () {
+    var btn = document.getElementById('wlan-scan-btn');
+    if (!btn) return;
+    btn.onclick = function () {
+        var msg = document.getElementById('wlan-scan-msg');
+        msg.textContent = 'queueing scan \\u2026';
+        btn.disabled = true;
+        // body:'' matters: lighttpd answers body-less POSTs with 411 (measured
+        // on raspi-sdr 2026-12-08), nginx is lenient — send an explicit empty
+        // body so the button works on every proxy.
+        fetch('/wlan-scan', {method: 'POST', body: ''})
+          .then(function (r) {
+              return r.json().then(function (d) { return [r.status, d]; },
+                                    function () { return [0, {}]; });
+          })
+          .then(function (rd) {
+              var d = rd[1];
+              if (d.queued) msg.textContent = 'scan queued \\u2014 result within \\u22481 min';
+              else if (d.skipped) msg.textContent = 'cooldown: ' + (d.reason || '?');
+              else msg.textContent = 'error: ' + (d.error || 'unknown (HTTP ' + rd[0] + ')');
+              btn.disabled = false;
+          })
+          .catch(function (e) { msg.textContent = 'error: ' + e; btn.disabled = false; });
+    };
+})();
+</script>"""
+
+
+def render_wlan_scan_html(scan, now_utc, iface):
+    """F49: the SSID sub-block under "Network interfaces". Honest in all three
+    states: no working WLAN interface here (raspi-sdr), no scan yet, or the list
+    with the age of its facts. The button only queues a marker — the engine
+    scans in its next run, so this is also what "result in ~1 min" means."""
+    if iface is None:
+        return ('<div style="margin-top:4px"><div class="none">kein WLAN-Interface '
+                'in Betrieb an dieser Box</div></div>')
+    head = ""
+    body = ""
+    if not scan:
+        head = "no WLAN scan yet"
+    elif scan.get("error"):
+        head = ('<b style="color:#c33">last scan failed:</b> '
+                + htmllib.escape(str(scan["error"])))
+        scanned = apt_probed_age(scan.get("scanned_utc"), now_utc)
+        if scanned:
+            head += " (" + htmllib.escape(scanned) + ")"
+    else:
+        ssids = [s for s in (scan.get("ssids") or []) if isinstance(s, dict)]
+        scanned = apt_probed_age(scan.get("scanned_utc"), now_utc)
+        head = (f"WLAN scan ({htmllib.escape(str(scan.get('iface') or iface))}): "
+                f"{len(ssids)} SSID(s), last scan "
+                + htmllib.escape(str(scan.get("scanned_utc") or "?"))
+                + (f" ({htmllib.escape(scanned)})" if scanned else ""))
+        if ssids:
+            trs = []
+            for i, s in enumerate(ssids):
+                sig = s.get("signal")
+                trs.append(
+                    f'<tr data-order="{i}">'
+                    f'<td data-sort="{htmllib.escape(str(s.get("ssid")))}">'
+                    f'{htmllib.escape(str(s.get("ssid")))}</td>'
+                    + (f"<td>{int(sig)} %</td>" if isinstance(sig, int) else "<td>&mdash;</td>")
+                    + (f"<td>{htmllib.escape(str(s['chan']))}</td>" if s.get("chan")
+                       else "<td>&mdash;</td>") + "</tr>")
+            body = ('<table class="sortable" id="tbl-wlanscan" style="margin-top:3px">'
+                    "<thead><tr><th>SSID</th><th>Signal</th><th>Kanal</th></tr></thead>"
+                    f"<tbody>{''.join(trs)}</tbody></table>")
+    btn = ('<div style="margin-top:4px"><button id="wlan-scan-btn" class="tbtn">'
+           'Scan WLANs</button> <span id="wlan-scan-msg" '
+           'style="color:#888;font-size:11px"></span></div>' + WLAN_SCAN_JS)
+    return (f'<div style="margin-top:6px;font-size:11px;line-height:1.5">{head}'
+            + body + btn + "</div>")
+
+
+def render_radio_devices_html(infos):
+    """F49: all radio chips on one row each — Station · USB · Rolle · WLAN ·
+    SSID · IPv4 · RSSI. MeshCom units answer from --wifistat (their own console,
+    not iproute2); MeshCore repeaters have no WLAN at all (firmware boundary —
+    the row is visibility, not a data hole; chip ids stay in "USB serial
+    devices", F34). Down renders red; SSID/IP/RSSI are only ever what the chip
+    actually reported (nothing is invented for a down state)."""
+    rows = []
+    for info in infos:
+        role = info.get("role")
+        if role not in ("meshcore", "meshcom"):
+            continue
+        port = str(info.get("port") or "?")
+        station = NODE_NAME if role == "meshcore" else MESHCOM_NAME
+        w = info.get("wlan") or {}
+        if role == "meshcore":
+            wcell = '<span style="color:#575">&mdash; kein WLAN (Repeater-FW)</span>'
+            ssid = ipv4 = rssi = "&mdash;"
+        elif w.get("stat") == "up":
+            wcell = '<span style="color:#7f7">up</span>'
+            ssid = htmllib.escape(str(w["ssid"])) if w.get("ssid") else "&mdash;"
+            ipv4 = htmllib.escape(str(w["localip"])) if w.get("localip") else "&mdash;"
+            rssi = (f"{int(w['rssi'])} dB" if isinstance(w.get("rssi"), int)
+                    else "&mdash;")
+        elif w.get("stat"):
+            extra = ""
+            ud, ld = w.get("uptime_s"), w.get("last_disc_ms")
+            if isinstance(ud, int) and isinstance(ld, int) and ld > 0 and ud >= ld // 1000:
+                extra = (f" <span style=\"font-size:11px\">(last disconnect "
+                         f"{humanize_secs(ud - ld // 1000)} ago)</span>")
+            wcell = (f'<b style="color:#c33">{htmllib.escape(str(w["stat"]))}</b>'
+                     + extra)
+            ssid = ipv4 = rssi = "&mdash;"
+        else:
+            wcell = '<span style="color:#575">unknown</span>'
+            ssid = ipv4 = rssi = "&mdash;"
+        rows.append((str(station), port, role, wcell, ssid, ipv4, rssi))
+    if not rows:
+        return '<div class="none">no radio device responded this run</div>'
+    rows.sort(key=lambda r: (r[0], r[1]))
+    trs = []
+    for i, (station, port, role, wcell, ssid, ipv4, rssi) in enumerate(rows):
+        trs.append(
+            f'<tr data-order="{i}">'
+            f'<td data-sort="{htmllib.escape(station)}">{htmllib.escape(station)}</td>'
+            f'<td>{htmllib.escape(port)}</td>'
+            f'<td>{ROLE_LABEL.get(role, "?")}</td>'
+            f"<td>{wcell}</td><td>{ssid}</td><td>{ipv4}</td><td>{rssi}</td></tr>")
+    return ('<table class="sortable" id="tbl-radio"><thead><tr><th>Station</th>'
+            "<th>USB</th><th>Rolle</th><th>WLAN</th><th>SSID</th><th>IPv4</th>"
+            f"<th>RSSI</th></tr></thead><tbody>{''.join(trs)}</tbody></table>")
+
+
 def render_net_heal_html(st, now_utc, cfg=None):
     """F36: note under the network table - the outage in red while it lasts, then
     what was attempted. Empty when healthy and nothing happened, so a normal box
@@ -3376,7 +3699,7 @@ APT_PROBE_JS = """
         var msg = document.getElementById('apt-probe-msg');
         msg.textContent = 'probing \\u2026';
         btn.disabled = true;
-        fetch('/apt-probe', {method: 'POST'})
+        fetch('/apt-probe', {method: 'POST', body: ''})
           .then(function (r) {
               return r.json().then(function (d) { return [r.status, d]; },
                                     function () { return [0, {}]; });
@@ -4206,7 +4529,7 @@ KEYMAP_JS = """
                      + 'to refresh the external map links.')) return;
         msg.textContent = 'started \\u2026';
         btn.disabled = true;
-        fetch('/keymap-update', {method: 'POST'})
+        fetch('/keymap-update', {method: 'POST', body: ''})
           .then(function (r) {
               return r.json()
                      .then(function (d) { return [r.status, d]; },
@@ -4417,7 +4740,8 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
                ups=None, wd_devices=None, storages=None, temps=None, temps_ever=None,
                nets=None, net_heal=None, meshcom_ever=None, meshcom_fresh=None,
                reboot_st=None, boot_st=None, apt_st=None, apt_manual=None,
-               os_facts=None, apt_cnt=None, mirror_st=None):
+               os_facts=None, apt_cnt=None, mirror_st=None,
+               wlan_scan=None, wifi_iface=None):
     if nodes_ever is not None:
         table = build_merged_table(rows, nodes_ever, now_utc)
     else:
@@ -4455,7 +4779,14 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
     # 2026-11-21, order refined by F42 user spec 2026-12-05).
     if nets is not None:
         sections.append("<h3>Network interfaces</h3>\n" + render_network_html(nets)
-                        + render_net_heal_html(net_heal, now_utc))
+                        + render_net_heal_html(net_heal, now_utc)
+                        + render_wlan_scan_html(wlan_scan or {}, now_utc, wifi_iface))
+    # F49: the radio chips are the second half of "how do I reach this station" —
+    # own table (own source: the chips' serial console), own section right next
+    # to the Pi's interfaces (plan order: Network interfaces · Radio devices).
+    if usb_infos is not None:
+        sections.append("<h3>Radio devices (ESP32)</h3>\n"
+                        + render_radio_devices_html(usb_infos))
     # F37: the reboot policy belongs right under the network/self-heal block - both
     # answer "what does this box do on its own, and when did it last do it".
     if reboot_st is not None or boot_st is not None:
@@ -4550,6 +4881,16 @@ def main():
     # dashboard service before probing, so the matching port probe applies it
     # under the normal per-port flock and verifies it in the same run.
     manual = load_manual_sync_request()
+    # F49: consume a queued WLAN-scan request (the /wlan-scan button left it via
+    # the loopback service) and take the snapshot NOW, in this run — only if this
+    # box really has a working WLAN interface; nothing here ever brings one up.
+    wifi_iface = find_wifi_iface()
+    if consume_wlan_scan_request():
+        if wifi_iface:
+            run_wlan_scan(wifi_iface, now_utc=now_utc)
+        else:
+            log("wlan-scan request: no working WLAN interface at this box — dropped")
+    wlan_scan = load_wlan_scan()
     infos = [probe_port(p, pyserial, now_utc, manual=manual) for p in ports]
     ensure_state_dir()
 
@@ -4646,7 +4987,8 @@ def main():
                meshcom_ever=meshcom_ever, meshcom_fresh=meshcom_fresh,
                reboot_st=reboot_st, boot_st=boot_st, apt_st=apt_st,
                apt_manual=apt_manual,
-               os_facts=os_facts, apt_cnt=apt_cnt, mirror_st=mirror_st)
+               os_facts=os_facts, apt_cnt=apt_cnt, mirror_st=mirror_st,
+               wlan_scan=wlan_scan, wifi_iface=wifi_iface)
     def _role_tag(p):
         return p["role"] + ("(stale)" if p.get("stale") else "")
     roles = ", ".join(f"{os.path.basename(p['port'])}={_role_tag(p)}" for p in infos)
@@ -4680,6 +5022,8 @@ def main():
     apt_tag_txt = apt_source_tag(apt_st, now_utc)
     # F48: every button press shows up in the cron log exactly once (audit trail).
     apt_probe_txt = apt_manual_probe_tag(apt_manual)
+    # F49: radio-chip WLAN flaps land in the log exactly on state change.
+    wlan_txt = wlan_dev_tag(infos)
     log(f"ok: {roles}; {len(entries)} raw entries -> {len(rows)} unique node(s); "
         f"{len(nodes_ever)} node(s) in all-nodes-ever state; wrote {HTML_OUT}; "
         + (f"{len(meshcom_ever)} meshcom station(s) ever; "
@@ -4688,7 +5032,8 @@ def main():
         + (f"; {heal_tag}" if heal_tag else "")
         + (f"; {reboot_tag_txt}" if reboot_tag_txt else "")
         + (f"; {apt_tag_txt}" if apt_tag_txt else "")
-        + (f"; {apt_probe_txt}" if apt_probe_txt else ""))
+        + (f"; {apt_probe_txt}" if apt_probe_txt else "")
+        + (f"; {wlan_txt}" if wlan_txt else ""))
     # F37: now - and only now - the requested reboot actually goes out, after the
     # page, the state files and this log line are on disk. Everything after this
     # line races with the shutdown, so nothing else may follow.

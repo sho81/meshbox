@@ -49,6 +49,7 @@ plain `http`, no TLS, because nothing may be encrypted on the Hamnet path and ap
 | `apt.conf.d-99-meshbox-hamcache` | box:`/etc/apt/apt.conf.d/` | starting point the selector overwrites; safe default (no proxy), archives on the USB stick |
 | `meshbox-apt-probe.py` | box:`/usr/local/bin/` | F48 loopback service (port 8091) behind `POST /apt-probe`: runs only the selector's dry `--json`, single-flight + 60 s cooldown, sidecar `/run/meshbox/apt-probe-manual.json` |
 | `meshbox-apt-probe.service` | box:`/etc/systemd/system/` | F48 unit: non-root (DynamicUser), private /run/meshbox, ProtectSystem=strict — the endpoint that probes may not be able to do anything else |
+| `meshbox-wifi-set.sh` | box:`/usr/local/bin/` | F49 SSH-only helper: connect a MeshCom chip to a WLAN (blind password prompt or `--from-nm` from the NM keyfile — never an argument); inside the port flock: setssid/setpwd/save, verify via wifistat |
 
 Since F42 the page shows this block directly under the `Operating system` block, and the
 block carries a `Maintenance window` row: the configured slot (same one the reboot
@@ -79,6 +80,22 @@ it can answer "is the radio path alive" but cannot write the drop-in, run apt, o
 touch the selection book — the window run stays the only thing that changes apt. The
 page renders the sidecar (`/run/meshbox/apt-probe-manual.json`) as its own "Manual
 probe" line; boxes without `/etc/meshbox/apt-proxy.conf` show no button at all.
+
+**F49 — radio chips + WLAN scan (engine already does the chip part; only the scan route and
+the SSH helper need installing):**
+
+```bash
+sudo install -m 0755 meshbox-wifi-set.sh /usr/local/bin/
+# the /wlan-scan route goes to the EXISTING mesh-time-sync.service on 8090 —
+# nginx example carries `location = /wlan-scan`; the lighttpd example folds it
+# into the existing (settime|keymap-update|wlan-scan) regex.
+```
+
+Since F49 the page shows one row per radio chip (MeshCom via `--wifistat` each minute —
+read-only; repeaters marked "kein WLAN (Repeater-FW)") and, where a WLAN interface works,
+a "Scan WLANs" button that only queues a marker: the engine takes the SSID snapshot in its
+next run. Connecting a chip to a network is a deliberate SSH action (`meshbox-wifi-set.sh`)
+— the browser path has no way toward the radio, and the password never becomes an argument.
 
 **Cache host (the machine that runs apt-cacher-ng, once):**
 

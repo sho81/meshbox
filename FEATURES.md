@@ -1,4 +1,4 @@
-# Feature history (F1–F48)
+# Feature history (F1–F49)
 
 F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -1175,3 +1175,52 @@ rendering incl. schema-1 fallback and gated button (t28), once-per-timestamp cro
 (t29), powerlessness scan of service+unit (t30), and **t31 runs the real service** with
 env-relocated paths: probe answers, sidecar lands, second press → 429, apt files
 untouched.
+
+## F49 · Radio devices (ESP32): WLAN state, SSID and IP of every radio chip — plus site scan and SSH-only connect helper — introduced 2026-12-08
+
+The page answered "how do I reach this station" only for the Pi's own interfaces (F26) — while
+the **MeshCom units are themselves WLAN clients** holding IPs in the LAN, and a relocated box
+could not see which networks even exist there. F49 closes both halves of the question.
+
+**New section "Radio devices (ESP32)"** directly after Network interfaces: one row per radio
+chip — `Station · USB · Rolle · WLAN · SSID · IPv4 · RSSI`. MeshCom rows come from `--wifistat`
+(4.40a: three `;`-separated `[WIFI]` lines, detail line NOT pair-aligned — parsed per key, junk
+self-heals); up green with SSID/IP/dB, down **red** with "last disconnect … ago" derived from
+chip uptime − `last_disc_ms`, and a missing answer renders `unknown` rather than a guess.
+MeshCore repeaters get their honest row too: `— kein WLAN (Repeater-FW)` (visibility, not a
+data hole; chip ids stay in "USB serial devices"). Engine cost: one extra read-only query per
+MeshCom port per minute (~1.5 s), inside the existing flock window.
+
+**SSID site scan:** MeshCom 4.40a has no console scan (`--wifiscan` → "wrong command"), so the
+list comes from the Pi: button → `POST /wlan-scan` → the **existing loopback service (8090)**
+queues a one-shot marker (F24 pattern) → the engine runs `nmcli dev wifi list --rescan yes` in
+its next cron minute and stores `wlan-scan.json` (SSIDs deduped to the strongest BSS; SIGNAL is
+NM's 0–100 quality, **not** dBm). The page shows the list with the age of its facts ("last scan
+… ago"). No minute-timer scanning on a connected interface; on a box without a working WLAN
+interface (raspi-sdr: wlan0 administratively DOWN) the engine renders the honest line and **no
+button**, and a queued-but-unmatched marker is dropped with a log line. Nothing in F49 ever
+enables or reconfigures a radio — F36's assumptions stand.
+
+**The hard security line:** connecting a chip to a WLAN is **SSH-only** via
+`meshbox-wifi-set.sh <tty> <ssid> [--from-nm <conn>]`: password asked blind (`read -rs`) or read
+from the existing NetworkManager keyfile — **never an argument** (history/`ps`/`proc/*/cmdline`),
+transported via stdin to the embedded serial helper only, and the helper's own output plus the
+journal line carry SSID/result/IP but never the password. Transaction inside the port's flock
+window: `--setssid` → `--setpwd` → `--save` → verify via `--wifistat`. The browser path has zero
+write access toward a radio: `test-f49.py` t11 greps engine, loopback service and both proxy
+artifacts for the words `setpwd`/`setssid`/`wifiset` (F37's `poweroff` method), and the engine
+never calls `--wifiset` at all — whether 4.40a leaks the PSK there is unresolved (open point),
+so the prohibition stays until cleared.
+
+**Cron log:** `wlan-dev …` tag fires only on state change (`.wlan-dev-last` sentinel) — chip
+flaps land in the log, steady state stays quiet.
+
+**Privacy:** real SSIDs live on the page/USB mirror (LAN mirror, ok) but **never in this repo**;
+fixtures use `NET-A`-style names and RFC-5737 addresses.
+
+**Tests**: `tests/test-f49.py` — 39 checks (parse up/down/junk, rendering incl. the Repeater-FW
+row and invented-SSID absence, iface detection via `phy80211`, marker discipline, stubbed nmcli
+dedup/errors, scan block states, flap tag once-per-change, the forbidden-word scans, a **pty
+mock run** of the helper core proving password-via-stdin-only and secret-free output, and a
+live service run for queue/single-flight/429/404). `test-f47` pin 48→49. `MESHBOX_VERSION` →
+**1.49.0**.
