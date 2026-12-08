@@ -50,6 +50,10 @@ Covers:
   t47,t48  repo hygiene: no key/certificate material, no device address
   t49      the F50 artifacts explain both boxes without naming a machine
   t50      FEATURES.md documents F50
+  t51      every public artifact refuses the admin artifact by name, and the admin
+           artifact really serves it
+  t52      the drill measures that refusal and fetches the real page URL
+           (neighbors.html, not the welcome page at "/")
 
 Run:  python3 test-f50.py [engine-path]
 """
@@ -514,6 +518,36 @@ check("t49 F50 artifacts explain the boxes without naming a machine", not names,
 
 check("t50 FEATURES.md documents F50",
       re.search(r"^## F50 ·", open(FEATURES, encoding="utf-8").read(), re.M) is not None)
+
+# The engine writes the admin page next to the public one, so it lands inside the
+# public doc root (and on the primary box the engine's file is even written 666).
+# Every public artifact must refuse it by name — and the admin artifact must not,
+# otherwise the admin area serves nothing. Scanned per artifact so a future public
+# listener cannot forget the rule.
+NGINX_DENY = re.compile(r"location\s*=\s*/neighbors-admin\.html\s*\{\s*return 404", re.S)
+LIGHT_DENY = re.compile(r'\$HTTP\["url"\]\s*=~\s*"\^/mesh/neighbors-admin\\{1,2}\.html\$"'
+                        r'\s*\{\s*url\.access-deny', re.S)
+ADMIN_SERVE = re.compile(r"location\s*=\s*/neighbors-admin\.html\s*\{[^}]*try_files", re.S)
+check("t51 public artifacts refuse the admin artifact, the admin one serves it",
+      NGINX_DENY.search(nginx_public) is not None
+      and LIGHT_DENY.search(lighttpd) is not None
+      and ADMIN_SERVE.search(nginx_admin) is not None
+      and LIGHT_DENY.search(nginx_admin) is None
+      and NGINX_DENY.search(lighttpd) is None,
+      [ln for ln in nginx_public.splitlines() if "neighbors-admin" in ln][:3])
+
+# The split is only accepted when a measurement proves it, and the measurement must
+# look at the real page: "/" answers a welcome page on both boxes (no buttons
+# either), so checking "/" would be a false green.
+drill = os.path.join(REPO, "tools", "f50-drill.sh")
+drill_txt = open(drill, encoding="utf-8").read()
+check("t52 drill measures the admin-artifact refusal and fetches the real page URL",
+      "neighbors-admin.html" in drill_txt and 'data-area="admin"' in drill_txt
+      and 'page_url="$http_base/neighbors.html"' in drill_txt
+      and 'curl -s --max-time 20 "$page_url"' in drill_txt
+      and subprocess.run(("bash", "-n", drill), capture_output=True,
+                         text=True).returncode == 0,
+      [ln for ln in drill_txt.splitlines() if "page_url" in ln][:4])
 
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"\nF50: {count - failures} of {count} checks passed")

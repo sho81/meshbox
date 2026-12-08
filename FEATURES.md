@@ -1252,6 +1252,19 @@ twice, once free" would make the client certificate optional. The loopback servi
 are untouched (self-tests, cron markers) and stay unreachable from outside because they bind
 127.0.0.1.
 
+**The admin page sits in the public doc root — so every public server refuses it by name.**
+`admin_out_path()` writes `neighbors-admin.html` as the sibling of the public page, i.e. inside
+the same doc root, and on the primary box the engine writes its page world-readable (`666`,
+kept because two users write that file). File modes cannot close this: nginx and lighttpd both
+read it as `www-data`, so any mode that lets one serve it lets the other. So the serving layer
+refuses the name — `location = /neighbors-admin.html { return 404; }` on nginx,
+`url.access-deny` on the lighttpd box (its `alias.url` is global, so the second listener on
+:8080 is covered by the same line). That is the one weakness of a serving-layer fix — a third
+public listener could forget it — which is why `test-f50.py` scans **every** public artifact for
+the rule (t51) and proves the drill measures it (t52), including that the drill reads
+`neighbors.html` and not `/`, because `/` answers a welcome page with no buttons on both boxes
+and would be a false green.
+
 **Admin area: nginx on :8443, the same artifact on both boxes.**
 `nginx-mesh-admin.conf` (+ `nginx-mesh-admin-http.conf` for `log_format`/`limit_conn_zone`):
 `ssl_verify_client on`, `ssl_client_certificate /etc/meshbox/pki/ca.crt`, `ssl_crl`,
@@ -1297,7 +1310,9 @@ render (both areas published, public page free of all four endpoint words **and*
 reproduction** (no certificate ⇒ handshake refused, foreign CA ⇒ refused, our certificate ⇒
 served, caller identified by the verified subject), and the PKI helper end to end (CA, box
 cert, client cert + PKCS#12, clientAuth EKU, revoke by serial, CRL content, revoked certificate
-fails `openssl verify`, no secret in argv) — plus the hygiene scans for key material and device
+fails `openssl verify`, no secret in argv), the public-artifact rule that refuses
+`neighbors-admin.html` by name (and the drill that measures it, on the real page URL rather than
+the welcome page at `/`) — plus the hygiene scans for key material and device
 addresses. `test-f22` follows the move into `publish_page()`, `test-f49` t14 accepts
 `>= 49`, and `test-f47` t1 drops its hard version pin (it follows the feature log now, so the
 next feature does not break it). `MESHBOX_VERSION` → **1.50.0**.

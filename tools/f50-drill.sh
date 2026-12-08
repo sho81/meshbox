@@ -6,6 +6,8 @@
 # is measured, nothing is trusted from the config text:
 #
 #   A. the public :80 server has no write route (POST => 404, measured on the box)
+#   A2. the admin PAGE (neighbors-admin.html, written next to the public one) is
+#       refused on the public listener: 403/404 and no admin content in the body
 #   B. the admin :8443 listener refuses a connection without a client certificate
 #   C. with our client certificate the admin page is served, badge included
 #   D. the public page carries no write control at all
@@ -15,8 +17,13 @@
 # Usage:
 #   ./f50-drill.sh <ssh-host> <ssh-user> <http-base> <https-base> [<crt> <key>] [--write]
 #
+# <http-base> is the base the dashboard is served under — the page itself is
+# fetched as <http-base>/neighbors.html, never as <http-base>/ (that is a welcome
+# page on both boxes and would prove nothing).
+#
 # Example (addresses stay out of this file, they go on the command line):
-#   ./f50-drill.sh HOST-A operator http://HOST-A:80 https://HOST-A:8443 client.crt client.key
+#   ./f50-drill.sh HOST-A operator http://HOST-A http://HOST-A:8443 client.crt client.key
+#   ./f50-drill.sh HOST-B operator http://HOST-B/mesh http://HOST-B:8443 client.crt client.key
 #
 # Nothing on the box is changed by this script. --write performs exactly one
 # write, the harmless WLAN-scan marker — never a clock change. A refused foreign
@@ -29,6 +36,16 @@ usage() {
 }
 [ $# -ge 4 ] || usage
 host="$1"; user="$2"; http_base="$3"; https_base="$4"; shift 4
+
+# The dashboard is served as neighbors.html — NOT at the doc root, which on both
+# boxes answers an unrelated station welcome page instead (measured 2026-12-08:
+# title "<callsign> … MeshBox!"). Checking "/" would prove nothing: a welcome
+# page has no buttons either. The admin artifact sits next to it in the same doc
+# root, so its public path is derived from the same base.
+http_base="${http_base%/}"; https_base="${https_base%/}"
+base_path=$(printf '%s' "$http_base" | sed -E 's#^https?://[^/]+##')
+page_url="$http_base/neighbors.html"
+page_path="${base_path}/neighbors-admin.html"
 
 crt=""; key=""; do_write=0
 while [ $# -gt 0 ]; do
@@ -56,6 +73,21 @@ for p in settime keymap-update wlan-scan apt-probe; do
     fi
 done
 
+echo "== A2: the admin PAGE is refused on the public listener =="
+# The engine writes neighbors-admin.html next to the public page, i.e. inside the
+# public doc root, and on the primary box that file is even written 666. So the
+# question is not whether the file is readable — it is whether the public server
+# serves it. 404 (nginx) and 403 (lighttpd) are both fine; admin content is not.
+adm_pub=$(box "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1$page_path" 2>/dev/null)
+adm_body=$(box "curl -s --max-time 20 http://127.0.0.1$page_path" 2>/dev/null)
+if printf '%s' "$adm_body" | grep -q 'data-area="admin"'; then
+    bad "$page_path serves the admin page on the public listener (HTTP ${adm_pub:-?})"
+elif [ "$adm_pub" = "404" ] || [ "$adm_pub" = "403" ]; then
+    ok "GET $page_path on the public listener => $adm_pub, no admin content"
+else
+    bad "$page_path answered $adm_pub (expected 403/404) — check the public artifact"
+fi
+
 echo "== B: :8443 without a client certificate =="
 code=$(box "curl -s -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/ 2>/dev/null")
 if [ -z "$code" ] || [ "$code" = "000" ]; then
@@ -65,7 +97,7 @@ else
 fi
 
 echo "== C/D: page content =="
-pub=$(curl -s --max-time 20 "$http_base/" 2>/dev/null)
+pub=$(curl -s --max-time 20 "$page_url" 2>/dev/null)
 if [ -n "$pub" ]; then
     hits=$(printf '%s' "$pub" | grep -oE "settime|keymap-update|wlan-scan|apt-probe" | sort -u | tr '\n' ' ')
     if [ -z "$hits" ]; then
@@ -84,7 +116,7 @@ if [ -n "$pub" ]; then
         bad "public label missing (engine deployed with F50?)"
     fi
 else
-    bad "$http_base/ returns nothing"
+    bad "$page_url returns nothing"
 fi
 
 if [ -n "$crt" ] && [ -n "$key" ]; then

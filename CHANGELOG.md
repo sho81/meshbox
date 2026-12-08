@@ -29,7 +29,8 @@ engine comments and test file names.
   no CA swap), no secret ever in argv, a password that repeats another one in the
   same run is refused **before** a key exists, and no key/certificate material in
   the repo. ARRL/LoTW certs stay refused (RSA-1024 vs. Security level 2, worldwide
-  root). Suite `tests/test-f50.py` (50 checks, incl. a **stdlib mTLS
+  root). Suite `tests/test-f50.py` (52 checks, incl. the admin artifact refused by
+  name on every public listener, and a **stdlib mTLS
   reproduction** — no cert ⇒ refused, foreign CA ⇒ refused, ours ⇒ served — and
   the PKI chain through revocation); `test-f22` follows `publish_page()`,
   `test-f49` t14 `>= 49`; `MESHBOX_VERSION` → **1.50.0**.
