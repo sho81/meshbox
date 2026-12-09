@@ -38,7 +38,7 @@ port swap between the two Heltec units is absorbed automatically (the persisted 
 and stale handling live in ports.json, see /var/lib/meshcore).
 
 Outputs (written directly; files must exist with write permission for the box user):
-    /var/www/html/neighbors.html   HTML page embedded into index.html:
+    /var/www/html/meshbox.html     HTML page embedded into index.html:
         merged neighbor table, PiUPS+ power section (electrical values + status),
         USB serial device table, network interfaces table (F26: state + all
         IPv4/IPv6 addresses with scope/lease labels from iproute2 JSON, F36: the
@@ -95,11 +95,15 @@ QUIET_MS = 500
 # Output: the generated page (index.html embeds it) and the per-port lock files
 # that keep the cron probe and an interactive meshcli console apart.
 WWW_DIR = "/var/www/html"
-HTML_OUT = os.path.join(WWW_DIR, "neighbors.html")
+# F51: the two page areas are named after the box, not after the first table the
+# dashboard ever showed: meshbox.html (public) and meshbox-admin.html (admin).
+PUBLIC_PAGE_NAME = "meshbox.html"
+ADMIN_PAGE_NAME = "meshbox-admin.html"
+HTML_OUT = os.path.join(WWW_DIR, PUBLIC_PAGE_NAME)
 # F50: ONE render yields TWO page areas — the public page (port 80, readable from
 # Hamnet, no write controls) and the admin page (mTLS listener :8443, write
 # controls present). The admin page is always the sibling of HTML_OUT named
-# neighbors-admin.html (see admin_out_path), so a box that moves WWW_DIR — or a
+# ADMIN_PAGE_NAME (see admin_out_path), so a box that moves WWW_DIR — or a
 # test that redirects HTML_OUT — moves both areas together.
 # PAGE_MODE selects what a run publishes: "both" (default), or for the test
 # harness "admin"/"public" which put that single variant at HTML_OUT unchanged.
@@ -122,7 +126,45 @@ def admin_only(markup):
 def admin_out_path():
     """F50: the admin page is the sibling of the public page. One rule, so any
     redirect of HTML_OUT (box config `www_dir`, test harness) moves both areas."""
-    return os.path.join(os.path.dirname(HTML_OUT) or ".", "neighbors-admin.html")
+    return os.path.join(os.path.dirname(HTML_OUT) or ".", ADMIN_PAGE_NAME)
+
+
+# F51: each area names itself and links to its sibling, so a person standing in
+# one page can reach the other without knowing ports or paths. The public page
+# cannot know which address the visitor typed (LAN or Hamnet), so AREA_JS fills
+# the admin href in from location.hostname; the admin page links back relatively
+# because both areas share one doc root and are served by the :8443 vHost too.
+PUBLIC_AREA_MARKUP = (
+    '<div class="area-line">'
+    '<span class="area-badge area-public">public area</span>'
+    '<a class="area-link" id="area-link">admin area &middot; needs client '
+    'certificate</a><span class="area-hint" id="area-hint"></span>'
+    '</div>')
+ADMIN_AREA_MARKUP = (
+    '<div class="area-line">'
+    '<span class="area-badge">admin area</span>'
+    '<a class="area-link" href="/' + PUBLIC_PAGE_NAME + '">&larr; public page</a>'
+    '</div>')
+
+AREA_JS = """
+/* F51: the admin listener is the same host, port 8443, HTTPS with a client
+   certificate. The engine cannot know which address was typed (LAN or Hamnet),
+   so the browser supplies it. No write endpoint is named here. */
+(function () {
+    var a = document.getElementById('area-link');
+    if (!a) { return; }
+    a.href = 'https://' + location.hostname + ':8443/';
+    var hint = document.getElementById('area-hint');
+    if (hint) { hint.textContent = ' (' + location.hostname + ':8443)'; }
+})();
+"""
+
+
+def _area_title(page, area):
+    """F51: one <title> per document: the box's base title (box config `title`)
+    plus which area this file is. Inserted verbatim, like the base title."""
+    want = "<title>" + PAGE_TITLE + " \u2014 " + area + "</title>"
+    return re.sub(r"<title>.*?</title>", lambda _m: want, page, count=1)
 
 
 def split_admin_areas(page):
@@ -131,10 +173,14 @@ def split_admin_areas(page):
                     "", page, flags=re.S)
     admin = page.replace(ADMIN_START, "").replace(ADMIN_END, "")
     # The area is stated in the document itself: no guessing which file a browser
-    # or a test is looking at, and the admin badge is visible to a human.
-    public = public.replace("<body>", '<body data-area="public">', 1)
-    admin = admin.replace("<body>", '<body data-area="admin">'
-                            '<div class="area-badge">admin area</div>', 1)
+    # or a test is looking at, and the badge is visible to a human (F51: both
+    # areas wear a badge, not only the admin one, and both link to their sibling).
+    public = public.replace("<body>", '<body data-area="public">\n'
+                            + PUBLIC_AREA_MARKUP, 1)
+    admin = admin.replace("<body>", '<body data-area="admin">\n'
+                          + ADMIN_AREA_MARKUP, 1)
+    public = _area_title(public, "public")
+    admin = _area_title(admin, "admin")
     return public, admin
 
 # ============================================================================
@@ -144,7 +190,10 @@ def split_admin_areas(page):
 # DK0MAV values above, so the original box needs no file at all. Private
 # branding (station names, identities, QRGs) lives in this file on each box -
 # the public repo ships only an example with placeholders.
-#   { "title": "...",          -> HTML <title>  (inserted verbatim, keep HTML-safe)
+#   { "title": "...",          -> HTML <title> base (inserted verbatim, keep
+#                                HTML-safe). F51: the engine appends the area, so
+#                                the box's own text stays and the browser tab
+#                                still tells the two pages apart.
 #     "station": "...",        -> header <h2> prefix (verbatim, HTML-safe)
 #     "node_name": "...", "meshcore_freq": "...",
 #     "meshcom_name": "...", "meshcom_freq": "...",
@@ -197,7 +246,7 @@ if isinstance(_BOX.get("ports_glob"), str):
     PORTS_GLOB = _BOX["ports_glob"]
 if isinstance(_BOX.get("www_dir"), str):
     WWW_DIR = _BOX["www_dir"]
-    HTML_OUT = os.path.join(WWW_DIR, "neighbors.html")
+    HTML_OUT = os.path.join(WWW_DIR, PUBLIC_PAGE_NAME)
 # F50: a box without the mTLS listener (or a test rig) can pin which area a run
 # publishes; anything other than admin/public keeps the default "both".
 if _BOX.get("page_mode") in ("admin", "public"):
@@ -207,7 +256,7 @@ if os.environ.get("MESHBOX_PAGE_MODE") in ("admin", "public"):
 # Page furniture defaults (the h2 default keeps the &sup2; entity, so these
 # are inserted verbatim - config authors keep them HTML-safe).
 PAGE_TITLE = _BOX.get("title") if isinstance(_BOX.get("title"), str) \
-    else "DK0MAV MeshCore Neighbors"
+    else "DK0MAV MeshBox"
 STATION = _BOX.get("station") if isinstance(_BOX.get("station"), str) \
     else "DK0MAV mc&sup2;-Peine-Node"
 # sysfs tty glob for the USB tables/watchdog follows the serial family the
@@ -254,7 +303,7 @@ USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 #      deployments; MAJOR is reserved for breaking changes of the config or
 #      state-file formats. Bump it here with each feature; the page footer,
 #      FEATURES.md and CHANGELOG.md must agree with it.
-MESHBOX_VERSION = "1.50.0"
+MESHBOX_VERSION = "1.51.0"
 MESHBOX_REPO_URL = "https://github.com/sho81/meshbox"
 # Full git hash of what is deployed: the box has no repo checkout, so the
 # deploy step writes `git rev-parse HEAD` into this box-local file. Missing or
@@ -4374,6 +4423,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .area-badge {{ display:inline-block; margin:0 0 6px; padding:1px 8px;
                    border:1px solid #fd5; color:#fd5; font-size:11px;
                    text-transform:uppercase; letter-spacing:1px; }}
+    /* F51: both areas say what they are and link to their sibling area. */
+    .area-badge.area-public {{ border-color:#7af; color:#7af; }}
+    .area-line {{ text-align:center; margin:0 0 10px; }}
+    .area-link {{ color:#fd5; font-size:11px; text-decoration:underline;
+                  cursor:pointer; margin-left:6px; }}
+    .area-hint {{ color:#575; font-size:11px; }}
     /* F30: signal stairs (▁..█) in the live SNR cell; dim steps = not reached */
     .sig {{ display:inline-block; font-size:12px; line-height:1; letter-spacing:-1px;
             vertical-align:middle; white-space:nowrap; }}
@@ -4455,6 +4510,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </script>
 <script>
 /*__SORTJS__*/
+</script>
+<script>
+/*__AREAJS__*/
 </script>
 </body>
 </html>
@@ -4911,6 +4969,7 @@ def write_html(rows, now_utc, nodes_ever=None, usb_infos=None, src_port="-", ntp
         version_footer=version_footer_html())
     page = page.replace("/*__SORTJS__*/", SORT_JS)
     page = page.replace("/*__KEYMAPJS__*/", KEYMAP_JS)
+    page = page.replace("/*__AREAJS__*/", AREA_JS)
     # F50: split into the two areas. The JS placeholders are substituted BEFORE
     # the split, so the admin-only JS sits inside the marked regions and leaves
     # the public page together with its button — the public page never mentions

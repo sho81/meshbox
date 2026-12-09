@@ -1227,6 +1227,9 @@ live service run for queue/single-flight/429/404). `test-f47` pin 48→49. `MESH
 
 ## F50 · Two page areas: public read on :80, every write behind an mTLS admin listener on :8443 — introduced 2026-12-08
 
+*(Names moved: F51 renamed the two files* **`meshbox.html`** *and* **`meshbox-admin.html`** *—*
+*the text below keeps the names of that day.)*
+
 The dashboard had one server and one page, so "make the page readable from Hamnet" and "the
 page can set the system clock" were the same question. Four write controls hung on it: F24
 (`POST /settime`, per clock row), F31 (`/keymap-update`), F49 (`/wlan-scan`), F48
@@ -1316,3 +1319,59 @@ the welcome page at `/`) — plus the hygiene scans for key material and device
 addresses. `test-f22` follows the move into `publish_page()`, `test-f49` t14 accepts
 `>= 49`, and `test-f47` t1 drops its hard version pin (it follows the feature log now, so the
 next feature does not break it). `MESHBOX_VERSION` → **1.50.0**.
+
+## F51 · Names the pages say what they are, a link between the two areas, and a CA the browser can verify — introduced 2026-12-09
+
+F50 delivered the split, the first hour of use delivered the loose ends. Four of them,
+one commit, because they are the same subject: what a person sees when they open the box.
+
+**The files are named after the box, not after the first table on it.** `neighbors.html` →
+**`meshbox.html`**, `neighbors-admin.html` → **`meshbox-admin.html`**, in the engine
+(`PUBLIC_PAGE_NAME` / `ADMIN_PAGE_NAME`, and the `www_dir` overlay now derives from
+`PUBLIC_PAGE_NAME`) and in every serving artifact. The old names are gone — no compat
+redirect for a page that is one day old.
+
+**The doc root leads to the dashboard.** Before F51, `http://<box>/` answered the
+hand-written station welcome page and the dashboard lived one path deeper. Now
+`location = / { return 302 /meshbox.html; }` on nginx and `mod_redirect`
+(`^/mesh/?$` → `/mesh/meshbox.html`) on the lighttpd box; `index.html` stays reachable
+under its own name, nothing was deleted. A pitfall for anyone editing these two files:
+lighttpd's `url.redirect` needs `server.modules += ( "mod_redirect" )`, and the module is
+enabled nowhere else on this box — without it the config parses, `systemctl` says active,
+and the redirect simply never happens. Temporary **302** on purpose: a permanent one would
+sit in every browser cache the day the name moves again.
+
+**Both areas say what they are and link to each other.** F50's badge existed only on the
+admin page and said nothing on the public one. `split_admin_areas()` now writes an
+*area line* into both: `public area` (blue) with a link to the admin area, `admin area`
+(yellow) with a link back to `meshbox.html`. The public page cannot know which address the
+visitor typed — LAN or Hamnet — so its href is not built in the engine but by `AREA_JS`
+from `location.hostname` (`https://<what-you-typed>:8443/`, with the host:port shown next
+to the link); the admin link back is absolute (`/meshbox.html`) because the :8443 vHost
+serves both files from the same doc root. `<title>` follows the same rule: box title
+(`box-config.json`) plus the area, so the browser tab distinguishes the two pages.
+
+**The certificate finding, measured: an Ed25519 CA is unusable in Firefox.** The chain
+looked right everywhere — nginx served it, `openssl s_client` said `Verify return code: 0
+(ok)` after the CA was supplied, the leaf SANs matched the address being visited — and
+Firefox answered `SEC_ERROR_CERT_SIGNATURE_ALGORITHM_DISABLED`. That error is not about a
+missing trust anchor (then it would be `SEC_ERROR_UNKNOWN_ISSUER`); NSS refuses to build a
+chain whose **certificate signature algorithm** it has disabled, and Ed25519 certificate
+signatures are on that list. So the CA is **RSA 3072 / SHA-256**, the **leaves stay ECDSA
+P-256** — small, fast, and an ECDSA leaf under an RSA CA is what both nginx and Firefox
+actually speak. Rehearsed with `deploy/meshbox-pki.sh` in a throwaway `PKI_DIR` before the
+real ceremony: CA `sha256WithRSAEncryption`, leaf `id-ecPublicKey`, `openssl verify` OK.
+Everything signed on 2026-12-08 was replaced (new CA key + certificate, both box
+certificates, both client certificates and their PKCS#12 files); the Ed25519 set is filed
+away as evidence, not kept live. This is also the reason the PKI helper's digests are
+`-md sha256` now instead of `sha512`: one algorithm story from CA to leaf.
+
+**Tests**: `tests/test-f50.py` grew t53–t55 (engine names, both public listeners redirect
+the doc root, redirect target == what the engine publishes), t24b/t24c (area line: public
+→ admin without naming a write endpoint, admin → public), and t51's rules are built from
+the page-name constants so a rename in the engine without the artifacts — or the reverse —
+goes red. `test-f27` follows the new defaults (`/var/www/html/meshbox.html`, base title
+without the old "Neighbors" suffix) and its render checks now expect the area suffix in
+`<title>`. The drill gained **A3**: the doc root really redirects to `meshbox.html` and
+following it reaches a public page without a write control — measured, not read from the
+config. `MESHBOX_VERSION` → **1.51.0**.

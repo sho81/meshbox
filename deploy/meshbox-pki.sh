@@ -186,14 +186,21 @@ EOF
     echo 1000 > "$PKI_DIR/serial"
     echo 1000 > "$PKI_DIR/crlnumber"
 
-    echo "Creating the offline CA (Ed25519). Its passphrase protects the whole"
+    echo "Creating the offline CA (RSA 3072). Its passphrase protects the whole"
     echo "admin area: lose it and every certificate must be re-issued."
+    echo "Why RSA and not Ed25519 (measured 2026-12-09): an Ed25519 CA signs a chain that"
+    echo "openssl s_client verifies ("Verify return code: 0") and that nginx serves"
+    echo "correctly, but Firefox/NSS refuses the page with"
+    echo "SEC_ERROR_CERT_SIGNATURE_ALGORITHM_DISABLED - NSS does not accept an Ed25519"
+    echo "certificate signature in a chain it has to build. A CA that the admin browser"
+    echo "cannot verify is unusable, so the CA is RSA; the LEAVES stay ECDSA P-256"
+    echo "(small, fast, and both nginx and Firefox accept an ECDSA leaf under an RSA CA)."
     ask_new_pw "CA passphrase"
-    printf '%s\n' "$NEW_PW" | openssl genpkey -algorithm ed25519 \
+    printf '%s\n' "$NEW_PW" | openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 \
         -aes-256-cbc -out "$PKI_DIR/private/ca.key" -pass fd:0
     printf '%s\n' "$NEW_PW" | openssl req -x509 -new \
         -key "$PKI_DIR/private/ca.key" -passin fd:0 \
-        -days "$DAYS_CA" -sha512 -subj "$CA_SUBJECT" -extensions v3_ca \
+        -days "$DAYS_CA" -sha256 -subj "$CA_SUBJECT" -extensions v3_ca \
         -config "$PKI_DIR/openssl.cnf" -out "$PKI_DIR/ca.crt"
     NEW_PW=""
     echo "CA created: $(openssl x509 -in "$PKI_DIR/ca.crt" -noout -subject | cut -d= -f2-)  valid until $(openssl x509 -in "$PKI_DIR/ca.crt" -noout -enddate | cut -d= -f2-)"
@@ -207,11 +214,11 @@ sign_csr_file() {   # $1 = csr, $2 = out crt, $3 = extension section, [$4 = extf
     # CA_PW is already asked and verified by the calling command (ask_ca_pw).
     if [ -n "${4:-}" ]; then
         with_ca_pw ca -batch -config "$PKI_DIR/openssl.cnf" -extfile "$4" \
-            -extensions "$3" -days "$DAYS_LEAF" -notext -md sha512 \
+            -extensions "$3" -days "$DAYS_LEAF" -notext -md sha256 \
             -in "$1" -out "$2"
     else
         with_ca_pw ca -batch -config "$PKI_DIR/openssl.cnf" -extensions "$3" \
-            -days "$DAYS_LEAF" -notext -md sha512 -in "$1" -out "$2"
+            -days "$DAYS_LEAF" -notext -md sha256 -in "$1" -out "$2"
     fi
 }
 

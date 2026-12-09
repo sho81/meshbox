@@ -69,7 +69,7 @@ def load_engine_with(cfg_text, alias="mn_overlay"):
 # ---------------------------------------------------------------- t1 defaults
 mn = load_engine(ENGINE, "mn")           # no box-config.json next to the repo copy
 check("t1 defaults without box-config (DK0MAV identity preserved)",
-      mn.PAGE_TITLE == "DK0MAV MeshCore Neighbors"
+      mn.PAGE_TITLE == "DK0MAV MeshBox"
       and mn.STATION == "DK0MAV mc&sup2;-Peine-Node"
       and mn.NODE_NAME == "Amateurfunk Peine FTZ"
       and mn.MESHCORE_FREQ == "869.618 MHz"
@@ -77,7 +77,7 @@ check("t1 defaults without box-config (DK0MAV identity preserved)",
       and mn.MESHCOM_FREQ == "433.175 MHz"
       and mn.PORTS_GLOB == "/dev/ttyUSB*"
       and mn.WWW_DIR == "/var/www/html"
-      and mn.HTML_OUT == "/var/www/html/neighbors.html"
+      and mn.HTML_OUT == "/var/www/html/meshbox.html"
       and mn.TTY_SYS_GLOB == "/sys/class/tty/ttyUSB*",
       str(mn.PAGE_TITLE))
 
@@ -101,14 +101,14 @@ check("t2 full overlay applied incl. derived HTML_OUT",
       and ov.MESHCOM_FREQ == "433.175 MHz"
       and ov.PORTS_GLOB == "/dev/ttyACM*"
       and ov.WWW_DIR == "/var/www/mesh"
-      and ov.HTML_OUT == "/var/www/mesh/neighbors.html",
+      and ov.HTML_OUT == "/var/www/mesh/meshbox.html",
       str((ov.PAGE_TITLE, ov.HTML_OUT)))
 
 # ---------------------------------------------------------------- t3 partial
 pt = load_engine_with(json.dumps({"ports_glob": "/dev/ttyACM*"}), "mn_partial")
 check("t3 partial overlay: only present keys change",
       pt.PORTS_GLOB == "/dev/ttyACM*" and pt.TTY_SYS_GLOB == "/sys/class/tty/ttyACM*"
-      and pt.PAGE_TITLE == "DK0MAV MeshCore Neighbors"
+      and pt.PAGE_TITLE == "DK0MAV MeshBox"
       and pt.WWW_DIR == "/var/www/html"
       and pt.NODE_NAME == "Amateurfunk Peine FTZ",
       str((pt.PORTS_GLOB, pt.PAGE_TITLE)))
@@ -116,7 +116,7 @@ check("t3 partial overlay: only present keys change",
 # ---------------------------------------------------------------- t4 broken
 bad = load_engine_with("{ not json", "mn_bad")
 check("t4 broken box-config: defaults kept, no crash",
-      bad.PAGE_TITLE == "DK0MAV MeshCore Neighbors"
+      bad.PAGE_TITLE == "DK0MAV MeshBox"
       and bad.PORTS_GLOB == "/dev/ttyUSB*")
 arr = load_engine_with('["surprise"]', "mn_arr")
 check("t4 non-object box-config ignored",
@@ -151,7 +151,7 @@ check("t5 service TARGET_RE accepts ttyACM3, rejects /dev/sda",
 
 # ---------------------------------------------------------------- t7 render
 NOW = datetime(2026, 11, 23, 12, 0, 0, tzinfo=timezone.utc)
-out = os.path.join(td, "neighbors.html")
+out = os.path.join(td, "meshbox.html")
 old_out = ov.HTML_OUT
 ov.HTML_OUT = out
 try:
@@ -161,7 +161,7 @@ finally:
 with open(out, encoding="utf-8") as f:
     page = f.read()
 check("t7 overlaid title + station in page, DK0MAV strings gone",
-      "<title>TESTBOX MeshBox Neighbors</title>" in page
+      "<title>TESTBOX MeshBox Neighbors \u2014 public</title>" in page
       and "<h2>TESTBOX MeshBox</h2>" in page
       and '<tr><th>MeshCore</th><td>TESTBOX mc</td><td class="num">433.500 MHz</td></tr>'
       in page
@@ -176,7 +176,7 @@ finally:
 with open(dfl, encoding="utf-8") as f:
     dpage = f.read()
 check("t7 default page byte-for-byte in the old DK0MAV identity",
-      "<title>DK0MAV MeshCore Neighbors</title>" in dpage
+      "<title>DK0MAV MeshBox \u2014 public</title>" in dpage
       and "<h2>DK0MAV mc&sup2;-Peine-Node</h2>" in dpage
       and '<tr><th>MeshCore</th><td>Amateurfunk Peine FTZ</td><td class="num">869.618 MHz</td></tr>'
       in dpage)

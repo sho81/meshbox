@@ -36,9 +36,9 @@ this repo only carries the mechanism and these placeholders.
 
 ## Public page vs. admin area (F50)
 
-One engine run publishes **two page areas**: the public page (`neighbors.html`,
+One engine run publishes **two page areas**: the public page (`meshbox.html`,
 served on :80, may be read from Hamnet) and the admin page
-(`neighbors-admin.html`, the sibling in the same directory). Write controls are
+(`meshbox-admin.html`, the sibling in the same directory). Write controls are
 wrapped in `admin_only()` and therefore exist only in the admin variant; the
 four write endpoints are served **only** on the mTLS listener :8443. On :80 a
 POST to `/settime`, `/keymap-update`, `/wlan-scan` or `/apt-probe` answers 404 —

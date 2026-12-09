@@ -6,8 +6,10 @@
 # is measured, nothing is trusted from the config text:
 #
 #   A. the public :80 server has no write route (POST => 404, measured on the box)
-#   A2. the admin PAGE (neighbors-admin.html, written next to the public one) is
+#   A2. the admin PAGE (meshbox-admin.html, written next to the public one) is
 #       refused on the public listener: 403/404 and no admin content in the body
+#   A3. the doc root leads to the public page (redirect, and the target is the
+#       page checked in D)
 #   B. the admin :8443 listener refuses a connection without a client certificate
 #   C. with our client certificate the admin page is served, badge included
 #   D. the public page carries no write control at all
@@ -18,12 +20,11 @@
 #   ./f50-drill.sh <ssh-host> <ssh-user> <http-base> <https-base> [<crt> <key>] [--write]
 #
 # <http-base> is the base the dashboard is served under — the page itself is
-# fetched as <http-base>/neighbors.html, never as <http-base>/ (that is a welcome
-# page on both boxes and would prove nothing).
+# fetched as <http-base>/meshbox.html, plus checked once as <http-base>/ (A3).
 #
 # Example (addresses stay out of this file, they go on the command line):
-#   ./f50-drill.sh HOST-A operator http://HOST-A http://HOST-A:8443 client.crt client.key
-#   ./f50-drill.sh HOST-B operator http://HOST-B/mesh http://HOST-B:8443 client.crt client.key
+#   ./f50-drill.sh HOST-A operator http://HOST-A https://HOST-A:8443 client.crt client.key
+#   ./f50-drill.sh HOST-B operator http://HOST-B/mesh https://HOST-B:8443 client.crt client.key
 #
 # Nothing on the box is changed by this script. --write performs exactly one
 # write, the harmless WLAN-scan marker — never a clock change. A refused foreign
@@ -37,15 +38,15 @@ usage() {
 [ $# -ge 4 ] || usage
 host="$1"; user="$2"; http_base="$3"; https_base="$4"; shift 4
 
-# The dashboard is served as neighbors.html — NOT at the doc root, which on both
-# boxes answers an unrelated station welcome page instead (measured 2026-12-08:
-# title "<callsign> … MeshBox!"). Checking "/" would prove nothing: a welcome
-# page has no buttons either. The admin artifact sits next to it in the same doc
-# root, so its public path is derived from the same base.
+# F51: the doc root answers with a redirect to the public page, so "/" is worth
+# measuring now. Before F51 it answered an unrelated station welcome page, and
+# checking "/" then proved nothing (a welcome page has no buttons either). The
+# engine writes meshbox-admin.html next to meshbox.html, in the same doc root, so
+# the admin artifact's public path is derived from the same base.
 http_base="${http_base%/}"; https_base="${https_base%/}"
 base_path=$(printf '%s' "$http_base" | sed -E 's#^https?://[^/]+##')
-page_url="$http_base/neighbors.html"
-page_path="${base_path}/neighbors-admin.html"
+page_url="$http_base/meshbox.html"
+page_path="${base_path}/meshbox-admin.html"
 
 crt=""; key=""; do_write=0
 # Our CA is not a system trust anchor, so the workstation needs it explicitly:
@@ -92,6 +93,38 @@ elif [ "$adm_pub" = "404" ] || [ "$adm_pub" = "403" ]; then
     ok "GET $page_path on the public listener => $adm_pub, no admin content"
 else
     bad "$page_path answered $adm_pub (expected 403/404) — check the public artifact"
+fi
+
+# F51: the doc root must lead to the public page. Measured on the box: a 3xx whose
+# Location is the public page name, and following it really yields the public page
+# (not the admin page, not the old welcome page).
+root_path="${base_path:-}/"
+loc=$(box "curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1$root_path" 2>/dev/null)
+r_code=${loc%% *}; r_loc=${loc#* }
+r_body=$(box "curl -sL --max-time 20 http://127.0.0.1$root_path" 2>/dev/null)
+# 302 exactly: a 301 would sit in every browser cache the day the target moves,
+# and on the lighttpd box 301 is the DEFAULT (url.redirect-code is what changes it).
+case "$r_code" in
+    302)
+        if printf '%s' "$r_loc" | grep -q '/meshbox\.html$'; then
+            ok "GET $root_path => $r_code, Location ends in /meshbox.html"
+        else
+            bad "GET $root_path => $r_code but Location is '$r_loc' (expected /meshbox.html)"
+        fi ;;
+    200)
+        if printf '%s' "$r_body" | grep -q 'data-area="public"'; then
+            note "GET $root_path serves the public page directly (no redirect)"
+        else
+            bad "GET $root_path => 200 with no public page (welcome page still first?)"
+        fi ;;
+    301|303|307|308) bad "GET $root_path => $r_code (302 expected; lighttpd needs url.redirect-code)" ;;
+    *) bad "GET $root_path => ${r_code:-no HTTP answer}" ;;
+esac
+if printf '%s' "$r_body" | grep -q 'data-area="public"' \
+   && ! printf '%s' "$r_body" | grep -qE 'settime|keymap-update|wlan-scan|apt-probe'; then
+    ok "following $root_path reaches the public page, no write control"
+else
+    bad "following $root_path does not reach a clean public page"
 fi
 
 echo "== B: :8443 without a client certificate =="

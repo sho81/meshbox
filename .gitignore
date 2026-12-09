@@ -1,4 +1,8 @@
-# generated / runtime artifacts — never in the repo
+# generated / runtime artifacts — never in the repo: the two page areas the
+# engine publishes (F51 names). neighbors.html is the pre-F51 name, still ignored
+# so a checkout of an old branch cannot add a generated page.
+meshbox.html
+meshbox-admin.html
 neighbors.html
 # live node-name map (contains real callsigns); see deploy/mesh-node-names.example.json
 mesh-node-names.json

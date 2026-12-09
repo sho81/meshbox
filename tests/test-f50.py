@@ -53,7 +53,10 @@ Covers:
   t51      every public artifact refuses the admin artifact by name, and the admin
            artifact really serves it
   t52      the drill measures that refusal and fetches the real page URL
-           (neighbors.html, not the welcome page at "/")
+           (meshbox.html, not the doc root)
+  t53      the engine names the two areas meshbox.html / meshbox-admin.html
+  t54,t55  both public listeners redirect the doc root to the public page, and the
+           redirect target is exactly what the engine publishes
 
 Run:  python3 test-f50.py [engine-path]
 """
@@ -92,6 +95,12 @@ def check(name, ok, info=""):
 WRITE_WORDS = ("settime", "keymap-update", "wlan-scan", "apt-probe")
 HAVE_OSSL = shutil.which("openssl") is not None
 
+# F51: the two page areas are named here once. The engine must agree (t53), and
+# every serving artifact is checked against these names — so a rename in the
+# engine without the nginx/lighttpd rules going red is caught, and vice versa.
+PUBLIC_PAGE = "meshbox.html"
+ADMIN_PAGE = "meshbox-admin.html"
+
 nginx_public = open(os.path.join(DEPLOY, "nginx-sites-enabled-default.conf"),
                     encoding="utf-8").read()
 nginx_admin = open(os.path.join(DEPLOY, "nginx-mesh-admin.conf"), encoding="utf-8").read()
@@ -128,7 +137,7 @@ check("t11 admin artifact proxies only to the loopback services",
       "http://127.0.0.1:8090" in nginx_admin and "http://127.0.0.1:8091" in nginx_admin
       and not re.search(r"proxy_pass\s+https?://(?!127\.0\.0\.1)", nginx_admin))
 check("t12 admin artifact serves the admin variant of the page",
-      "neighbors-admin.html" in nginx_admin)
+      ADMIN_PAGE in nginx_admin and "try_files /" + ADMIN_PAGE in nginx_admin)
 check("t13 admin http-level artifact defines the log format and the conn zone",
       "log_format meshadmin" in nginx_http and "limit_conn_zone" in nginx_http
       and "$ssl_client_s_dn" in nginx_http)
@@ -146,6 +155,9 @@ src = open(ENGINE, encoding="utf-8").read()
 mod = types.ModuleType("engine")
 mod.__file__ = ENGINE
 exec(compile(src, ENGINE, "exec"), mod.__dict__)
+
+# engine default output, captured before the harness redirects HTML_OUT below
+eng_default_out = mod.HTML_OUT
 
 tmp = tempfile.mkdtemp(prefix="f50-render-")
 # every temporary directory is registered with atexit: a red run must not leave
@@ -173,7 +185,7 @@ check("t16 one run publishes BOTH page areas",
       os.path.isfile(pub_p) and os.path.isfile(adm_p), (pub_p, adm_p))
 check("t17 the admin page is the sibling of a redirected HTML_OUT",
       os.path.dirname(adm_p) == tmp
-      and os.path.basename(adm_p) == "neighbors-admin.html", adm_p)
+      and os.path.basename(adm_p) == ADMIN_PAGE, adm_p)
 
 pub = open(pub_p, encoding="utf-8").read()
 adm = open(adm_p, encoding="utf-8").read()
@@ -192,7 +204,19 @@ check("t23 admin page carries button and JS for every write endpoint that render
       [w for w in WRITE_WORDS if ("fetch('/" + w + "'") not in adm])
 check("t24 both areas state which one they are (badge only in admin)",
       '<body data-area="public">' in pub and '<body data-area="admin">' in adm
-      and "admin area</div>" in adm and "admin area</div>" not in pub)
+      and '<span class="area-badge">admin area</span>' in adm
+      and '<span class="area-badge area-public">public area</span>' in pub
+      and 'class="area-badge area-public"' not in adm)
+
+# F51: each area links to its sibling. The public page cannot know which address
+# the visitor typed (LAN or Hamnet), so its link is filled in by AREA_JS from
+# location.hostname; the admin page links back by name, same doc root.
+check("t24b public page links to the admin area without naming a write endpoint",
+      'id="area-link"' in pub and "AREA_JS" not in pub
+      and "location.hostname" in pub and "8443" in pub
+      and not any(("fetch('/" + w + "'") in pub for w in WRITE_WORDS), pub[:200])
+check("t24c admin page links back to the public page",
+      'href="/' + PUBLIC_PAGE + '"' in adm)
 check("t25 no marker text survives in either page",
       "F50-ADMIN" not in pub and "F50-ADMIN" not in adm)
 
@@ -208,13 +232,17 @@ sample = ('<html><body><p>shared</p>'
           + mod.admin_only(admin_bits[1])
           + '<p>shared-3</body></html>')
 p_pub, p_adm = mod.split_admin_areas(sample)
+# F51: the one allowed difference besides the marked regions is the area line
+# (badge + sibling link), which split_admin_areas inserts in both variants.
+AREA_LINE = re.compile(r'\n<div class="area-line">.*?</div>', re.S)
 stripped = p_adm.replace('<body data-area="admin">', "<body>", 1)
-stripped = stripped.replace('<div class="area-badge">admin area</div>', "", 1)
+stripped = AREA_LINE.sub("", stripped, count=1)
 for bit in admin_bits:
     stripped = stripped.replace(bit, "", 1)
-check("t26 outside the marked regions both variants are byte-identical",
-      stripped == p_pub.replace('<body data-area="public">', "<body>", 1),
-      (p_pub, stripped))
+other = p_pub.replace('<body data-area="public">', "<body>", 1)
+other = AREA_LINE.sub("", other, count=1)
+check("t26 outside the marked regions and the area line, both variants are "
+      "byte-identical", stripped == other, (p_pub, stripped))
 check("t27 the marked regions really drop out of the public page",
       "/settime" in p_adm and "/settime" not in p_pub
       and "apt-probe-btn" not in p_pub and "shared-2" in p_pub and "shared-3" in p_pub)
@@ -524,15 +552,17 @@ check("t50 FEATURES.md documents F50",
 # Every public artifact must refuse it by name — and the admin artifact must not,
 # otherwise the admin area serves nothing. Scanned per artifact so a future public
 # listener cannot forget the rule.
-NGINX_DENY = re.compile(r"location\s*=\s*/neighbors-admin\.html\s*\{\s*return 404", re.S)
-LIGHT_DENY = re.compile(r'\$HTTP\["url"\]\s*=~\s*"\^/mesh/neighbors-admin\\\.html\$"'
-                        r'\s*\{\s*url\.access-deny', re.S)
+NGINX_DENY = re.compile(r"location\s*=\s*/" + re.escape(ADMIN_PAGE)
+                       + r"\s*\{\s*return 404", re.S)
+LIGHT_DENY = re.compile(r'\$HTTP\["url"\]\s*=~\s*"\^/mesh/' + re.escape(ADMIN_PAGE[:-5])
+                        + r'\\\.html\$"' r'\s*\{\s*url\.access-deny', re.S)
 # Exactly ONE backslash, measured. On the second box (lighttpd 1.4.69) a doubled
-# backslash - "neighbors-admin\\.html" - stays a literal backslash in the regex,
+# backslash - "meshbox-admin\\.html" - stays a literal backslash in the regex,
 # so the condition never matches and the decoy admin page was served with HTTP
 # 200 on :80. One backslash gives 403. The broken spelling must stay red here.
 LIGHT_DENY_BAD = re.compile(r'\$HTTP\["url"\][^=]*=~\s*"[^"]*\\\\\.html\$"')
-ADMIN_SERVE = re.compile(r"location\s*=\s*/neighbors-admin\.html\s*\{[^}]*try_files", re.S)
+ADMIN_SERVE = re.compile(r"location\s*=\s*/" + re.escape(ADMIN_PAGE)
+                         + r"\s*\{[^}]*try_files", re.S)
 check("t51 public artifacts refuse the admin artifact, the admin one serves it",
       NGINX_DENY.search(nginx_public) is not None
       and LIGHT_DENY.search(lighttpd) is not None
@@ -541,20 +571,51 @@ check("t51 public artifacts refuse the admin artifact, the admin one serves it",
       and NGINX_DENY.search(lighttpd) is None
       and LIGHT_DENY_BAD.search(lighttpd) is None
       and LIGHT_DENY_BAD.search(nginx_admin) is None,
-      [ln for ln in nginx_public.splitlines() if "neighbors-admin" in ln][:3])
+      [ln for ln in nginx_public.splitlines() if ADMIN_PAGE in ln][:3])
 
 # The split is only accepted when a measurement proves it, and the measurement must
-# look at the real page: "/" answers a welcome page on both boxes (no buttons
-# either), so checking "/" would be a false green.
+# look at the real page: "/" answers a redirect on both boxes now, so checking "/"
+# would be a false green.
 drill = os.path.join(REPO, "tools", "f50-drill.sh")
 drill_txt = open(drill, encoding="utf-8").read()
 check("t52 drill measures the admin-artifact refusal and fetches the real page URL",
-      "neighbors-admin.html" in drill_txt and 'data-area="admin"' in drill_txt
-      and 'page_url="$http_base/neighbors.html"' in drill_txt
+      ADMIN_PAGE in drill_txt and 'data-area="admin"' in drill_txt
+      and 'page_url="$http_base/' + PUBLIC_PAGE + '"' in drill_txt
       and 'curl -s --max-time 20 "$page_url"' in drill_txt
       and subprocess.run(("bash", "-n", drill), capture_output=True,
                          text=True).returncode == 0,
       [ln for ln in drill_txt.splitlines() if "page_url" in ln][:4])
+
+# F51: the engine names both files, and the doc-root redirect exists in the public
+# artifacts with the name the engine really writes (a hand-written redirect to a
+# name the engine no longer uses would 404 the dashboard).
+check("t53 engine: the two areas are meshbox.html and meshbox-admin.html",
+      mod.PUBLIC_PAGE_NAME == PUBLIC_PAGE and mod.ADMIN_PAGE_NAME == ADMIN_PAGE
+      and os.path.basename(mod.admin_out_path()) == ADMIN_PAGE
+      and os.path.basename(eng_default_out) == PUBLIC_PAGE,
+      (mod.PUBLIC_PAGE_NAME, mod.ADMIN_PAGE_NAME, eng_default_out,
+       mod.admin_out_path()))
+
+NGINX_REDIRECT = re.compile(r"location\s*=\s*/\s*\{\s*return 302\s+/"
+                            + re.escape(PUBLIC_PAGE) + r"\s*;", re.S)
+LIGHT_REDIRECT = re.compile(r'url\.redirect\s*=\s*\(\s*"\^/mesh/\?\$"\s*=>\s*"/mesh/'
+                            + re.escape(PUBLIC_PAGE) + r'"\s*\)', re.S)
+check("t54 both public listeners redirect the doc root to the public page",
+      NGINX_REDIRECT.search(nginx_public) is not None
+      and LIGHT_REDIRECT.search(lighttpd) is not None
+      and "mod_redirect" in lighttpd
+      # measured: mod_redirect answers 301 unless url.redirect-code says otherwise,
+      # and the old "temporary" => "enabled" key is accepted and ignored silently
+      and "url.redirect-code = 302" in lighttpd
+      and '"temporary" =>' not in lighttpd
+      and ("/" + PUBLIC_PAGE) in nginx_admin,
+      [ln for ln in nginx_public.splitlines() if "302" in ln][:2])
+
+check("t55 the redirect target is exactly what the engine publishes",
+      "/" + PUBLIC_PAGE in nginx_public and "/" + ADMIN_PAGE not in
+      re.findall(r"return 302\s+(/\S+)", nginx_public)
+      and mod.PUBLIC_PAGE_NAME == PUBLIC_PAGE,
+      re.findall(r"return 302\s+(/\S+)", nginx_public))
 
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"\nF50: {count - failures} of {count} checks passed")

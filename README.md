@@ -64,7 +64,7 @@ deploy/                  systemd units, nginx snippet, crontab, tmpfiles, logrot
                          script + units for the second USB stick (F44), plus the udev rule and the
                           target-disk drop-in a desktop box needs to keep the
                           automounter off the mirror stick
-web/index.html           the landing page embedding neighbors.html
+web/index.html           the landing page embedding meshbox.html
 tests/                   dependency-free test suites (synthetic fixtures, no hardware needed)
 requirements.txt         venv top-level pins (meshcore-cli, esptool; engine needs pyserial)
 ```
@@ -82,7 +82,8 @@ console on one port never blocks the other), wakes each with a bare CR and class
 
 Plus `clock`/`--pos`/`get name`/`ver` queries, OS-level USB enumeration and a state
 machine in `/var/lib/meshcore/*.json` (atomic writes). The rendered page is written to
-`/var/www/html/neighbors.html` and embedded into the landing page.
+`/var/www/html/meshbox.html` (public area; the admin area is published next to it as
+`meshbox-admin.html` — see F50/F51) and embedded into the landing page.
 
 ## Setup (short version)
 
