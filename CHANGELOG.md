@@ -4,6 +4,50 @@ Deploy log by date. Feature-by-feature documentation lives in
 [FEATURES.md](FEATURES.md); the F-numbers there are the same IDs you find in
 engine comments and test file names.
 
+## 2026-12-09
+
+- F51 is new: **the two areas get their names, link each other, and the doc root
+  leads to the dashboard.** `neighbors.html` was the name of the first table, not
+  of the page: the public area is **`meshbox.html`**, the admin area
+  **`meshbox-admin.html`**, both as `PUBLIC_PAGE_NAME`/`ADMIN_PAGE_NAME` in the
+  engine so the `www_dir` overlay, `admin_out_path()` and every serving artifact
+  (nginx, lighttpd, drill, suites) are checked against the same constants. No
+  compat redirect — the files were one day old. `http://<box>/` and
+  `http://<box>/mesh/` answer **302** to the public page; the hand-written
+  `index.html` stays reachable under its own name and its iframe follows. Each
+  area badges itself (**public area** / **admin area**) and links to its sibling;
+  the public page's admin href is built **in the browser** from
+  `location.hostname` (`AREA_JS`), because the box cannot know whether the
+  visitor typed a LAN or a Hamnet address, and the admin back link only works
+  because the :8443 vHost serves `/meshbox.html` itself. `<title>` is box title +
+  area, so two tabs are distinguishable. Suite `test-f50` gains t53–t55 and
+  t24b/t24c and builds its deny-rule assertions from the page-name constants
+  (**57 checks**); the drill measures the doc root and now requires **302**;
+  `MESHBOX_VERSION` → **1.51.0**.
+- Two pitfalls found by measurement on the lighttpd box, both now pinned by t54:
+  `url.redirect` does nothing without `server.modules += ( "mod_redirect" )` in
+  the same file — mod_redirect is **statically compiled**, so `lighttpd -M` does
+  not list it (`strings /usr/sbin/lighttpd | grep url.redirect` does) — and the
+  redirect status is **301 by default**, while the documented old-style pseudo
+  key `temporary => enabled` is accepted **silently and ignored** (`-tt` stays
+  green): the real switch is `url.redirect-code = 302`. Second: running the
+  engine as root dies on `PermissionError: /var/lock/meshcore-tty*.lock` (the
+  locks belong to the box user), so publishing stays the cron user's job and a
+  deploy removes old page names only **after** the first cron run with the new
+  ones.
+- PKI finding, not yet applied: the 2026-12-08 CA signed with **Ed25519**, and
+  Firefox refuses the chain — `SEC_ERROR_CERT_SIGNATURE_ALGORITHM_DISABLED` —
+  while nginx serves it complete and `openssl s_client -CAfile ca.crt` says
+  **`Verify return code: 0`**. It is not an untrusted issuer (that would be
+  `SEC_ERROR_UNKNOWN_ISSUER`): NSS does not build a chain whose **certificate
+  signature algorithm** it has disabled. A CA the admin browser cannot verify is
+  unusable, so the workshop now builds the CA as **RSA 3072 / SHA-256** while the
+  leaves stay **ECDSA P-256**, and the digests go `sha512` → `sha256`. Rehearsed
+  in a throwaway `PKI_DIR`: CA `sha256WithRSAEncryption`, leaf `id-ecPublicKey`,
+  `openssl verify` OK, PKCS#12 with both certificates. The re-issue ceremony is
+  **still pending** — until then curl/OpenSSL work against :8443 and Firefox does
+  not. SAN arguments need an `IP:` prefix.
+
 ## 2026-12-08
 
 - F50 is new: **public read on :80, every write behind an mTLS admin listener on
