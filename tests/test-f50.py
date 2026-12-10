@@ -441,7 +441,8 @@ PKI_CHECKS = ("t40 pki ca-init creates a CA",
               "t43 the client certificate is marked for client authentication",
               "t44 revoke by serial re-issues a CRL that lists that serial",
               "t45 the revoked certificate no longer verifies",
-              "t46 pki refuses a device password used elsewhere and signs nothing")
+              "t46 pki refuses a device password used elsewhere and signs nothing",
+               "t56 every leaf names its CA by key id (AKI), not only by name")
 if not HAVE_OSSL:
     for name in PKI_CHECKS:
         check(name + " (skipped: no openssl)", True)
@@ -480,6 +481,24 @@ else:
     ek = subprocess.run(("openssl", "x509", "-in", cli, "-noout", "-text"),
                         capture_output=True, text=True).stdout
     check(PKI_CHECKS[3], "TLS Web Client Authentication" in ek, ek[-200:])
+    # Chain building in a browser goes by name unless the leaf names the key.
+    # Measured 2026-12-09: the CA was re-issued (new algorithm), the browser still
+    # carried the old CA under the same CN, and a leaf without an AKI was chained to
+    # it — NSS then refused the whole chain for the old CA's signature algorithm
+    # while the leaf itself was RSA-signed. So every leaf carries AKI == CA SKI.
+    ca_txt = subprocess.run(("openssl", "x509", "-in", os.path.join(pkitmp, "ca.crt"),
+                             "-noout", "-text"), capture_output=True, text=True).stdout
+    ski = re.search(r"Subject Key Identifier[^\n]*\n\s+([0-9a-fA-F:]+)", ca_txt)
+    akis = []
+    for crt in (box_crt, cli):
+        txt = subprocess.run(("openssl", "x509", "-in", crt, "-noout", "-text"),
+                             capture_output=True, text=True).stdout
+        # openssl prints "keyid=AA:BB…" or, for a keyid-only AKI, the bare hex
+        m = re.search(r"Authority Key Identifier[^\n]*\n\s+(?:keyid=)?([0-9a-fA-F:]+)", txt)
+        akis.append(m.group(1).replace(":", "").upper() if m else None)
+    check(PKI_CHECKS[7], ski is not None and all(a is not None for a in akis)
+          and all(a == ski.group(1).replace(":", "").upper() for a in akis),
+          (ski.group(1) if ski else None, akis))
     serial = subprocess.run(("openssl", "x509", "-in", cli, "-noout", "-serial"),
                             capture_output=True, text=True).stdout.strip().split("=")[1]
     run = subprocess.run(("bash", pki, "revoke", serial), env=env,

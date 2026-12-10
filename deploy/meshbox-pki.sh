@@ -171,15 +171,25 @@ basicConstraints = critical,CA:TRUE,pathlen:0
 keyUsage         = critical,keyCertSign,cRLSign
 subjectKeyIdentifier = hash
 
+# Every leaf names its CA by KEY ID, not only by name. Measured reason
+# (2026-12-09): after the CA was re-issued, the browser still carried the previous
+# CA under the same subject CN. A leaf without an authorityKeyIdentifier is chained
+# by subject name, so NSS picked the old (Ed25519-signed) CA and answered
+# SEC_ERROR_CERT_SIGNATURE_ALGORITHM_DISABLED for a leaf that was itself signed
+# RSA/SHA-256. AKI makes that collision impossible; give a new CA generation also a
+# distinguishable CN (CA_SUBJECT="/CN=meshbox admin CA 2026-12") so the two never
+# look alike in a trust store.
 [ v3_server ]
 basicConstraints = CA:FALSE
 keyUsage         = critical,digitalSignature,keyEncipherment
 extendedKeyUsage = serverAuth
+authorityKeyIdentifier = keyid:always,issuer
 
 [ v3_client ]
 basicConstraints = CA:FALSE
 keyUsage         = critical,digitalSignature
 extendedKeyUsage = clientAuth
+authorityKeyIdentifier = keyid:always,issuer
 EOF
 
     : > "$PKI_DIR/index.txt"
@@ -247,6 +257,8 @@ cmd_server() {
         echo "basicConstraints = CA:FALSE"
         echo "keyUsage         = critical,digitalSignature,keyEncipherment"
         echo "extendedKeyUsage = serverAuth"
+        # AKI: see the note in the CA config — a leaf must name its CA by key id.
+        echo "authorityKeyIdentifier = keyid:always,issuer"
         if [ $# -gt 0 ]; then
             echo "subjectAltName = $(IFS=,; echo "$*")"
         else
