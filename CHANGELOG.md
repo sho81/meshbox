@@ -35,7 +35,7 @@ engine comments and test file names.
   locks belong to the box user), so publishing stays the cron user's job and a
   deploy removes old page names only **after** the first cron run with the new
   ones.
-- PKI finding, not yet applied: the 2026-12-08 CA signed with **Ed25519**, and
+- PKI finding, same day, now applied: the 2026-12-08 CA signed with **Ed25519**, and
   Firefox refuses the chain — `SEC_ERROR_CERT_SIGNATURE_ALGORITHM_DISABLED` —
   while nginx serves it complete and `openssl s_client -CAfile ca.crt` says
   **`Verify return code: 0`**. It is not an untrusted issuer (that would be
@@ -44,9 +44,17 @@ engine comments and test file names.
   unusable, so the workshop now builds the CA as **RSA 3072 / SHA-256** while the
   leaves stay **ECDSA P-256**, and the digests go `sha512` → `sha256`. Rehearsed
   in a throwaway `PKI_DIR`: CA `sha256WithRSAEncryption`, leaf `id-ecPublicKey`,
-  `openssl verify` OK, PKCS#12 with both certificates. The re-issue ceremony is
-  **still pending** — until then curl/OpenSSL work against :8443 and Firefox does
-  not. SAN arguments need an `IP:` prefix.
+  `openssl verify` OK, PKCS#12 with both certificates. The ceremony ran the same
+  evening (**23:16**): new CA (RSA 3072, until 2037), leaves **1000–1003** re-issued
+  (ECDSA P-256 public key under an RSA-signed certificate, valid to 2028-01-08), CRL
+  re-issued, speaking-name symlinks rebuilt, `openssl verify -crl_check` **OK** for all
+  four. Both boxes received the new material at **23:51** — same paths, same modes as
+  `deploy-server` (key `root:www-data 640`), old material backed up to
+  `/root/pki-backups/<timestamp>/` first, `nginx -t` before every reload, `/tmp` copies
+  removed in the same run — and both answer `Verify return code: 0 (ok)` on :8443 with
+  **14/14** in the drill using the new client certificate. Still open on the device side:
+  import the new PKCS#12 on both admin devices and drop the old CA certificate from
+  browser trust. SAN arguments need an `IP:` prefix.
 
 ## 2026-12-08
 
