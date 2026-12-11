@@ -109,7 +109,11 @@ authenticated** — keep it on a trusted LAN/hamnet segment or add auth yourself
 Since F45 the engine carries a Semantic Versioning number (`MESHBOX_VERSION`):
 **minor** increases with every deployed feature and equals that feature's F-number
 (F45 → 1.45.0), **patch** with fix-only deployments, **major** is reserved for
-breaking changes to the box-config or state-file contracts. Every generated page
+breaking changes to the box-config or state-file contracts. The rule is checked,
+not remembered: `test-f47` t1 compares the minor against the newest `## F<id> ·`
+heading in `FEATURES.md`, so a feature that changes no engine code still moves the
+number — F54 (one line in one nginx file) shipped as 1.54.0. Unused numbers stay
+as gaps (F40, F52, F53). Every generated page
 ends with `meshbox vX.Y.Z · git <commit> · github.com/sho81/meshbox`; the commit
 hash is written by the deploy into box-local `/var/lib/meshcore/git-rev.txt` and
 read fresh each run — a footer that could lie renders `unknown` instead.
@@ -152,9 +156,17 @@ python3 tests/test-f44.py            # the mirror script needs no engine argumen
 python3 tests/test-f47.py mesh-neighbors.py
 python3 tests/test-f45.py mesh-neighbors.py
 python3 tests/test-f46.py mesh-neighbors.py
+python3 tests/test-f49.py mesh-neighbors.py
+python3 tests/test-f50.py mesh-neighbors.py
 ```
 
 All suites run on every push via GitHub Actions (`.github/workflows/test.yml`).
+Which means the tree worth measuring is the tree that gets committed: run the
+whole set **after** the last edit, not a subset after a temporary revert. On
+2026-12-11 CI was the one that noticed a feature heading in `FEATURES.md` without
+the version bump it requires (`test-f47` t1, see Versioning above) — locally that
+had looked green, because three suites had run against a tree that no longer
+existed.
 
 ## License
 

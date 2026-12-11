@@ -34,6 +34,36 @@ files **next to the script on the box**, none of it in git:
 Identity/branding strings (callsigns, station names, QRGs) stay on the box;
 this repo only carries the mechanism and these placeholders.
 
+## Updating the engine on a running box
+
+Measured on both boxes on 2026-12-11. **The engine is not a service.** It is the
+one cron line from the checklist, and it does not run as the same user on both
+boxes: root's crontab runs `python3 /usr/local/bin/mesh-neighbors.py` directly,
+the other box runs it as the unprivileged box user through `meshcli-neighbors.sh`
+with a venv interpreter. There is no unit to restart — the next cron minute
+executes the file that is installed now, so the window that matters is the moment
+the file is half-written, not a service outage. And leave the generated page
+alone: the engine rewrites both areas in the same run.
+
+1. Copy the new engine to `/tmp` and check it with **the interpreter that will
+   run it**:
+   `"$PY" -c 'import py_compile; py_compile.compile("/tmp/engine-new.py", doraise=True)'`
+   — venv python on one box, `/usr/bin/python3` on the other.
+2. Then, in **one** privileged run: timestamped backup
+   (`cp -a /usr/local/bin/mesh-neighbors.py /root/engine-backups/mesh-neighbors.py.<ts>`,
+   prune with an explicit list, never `cp -a -t`), `install -m 755 -o root -g
+   root /tmp/engine-new.py /usr/local/bin/mesh-neighbors.py`, write
+   `git rev-parse HEAD` into `/var/lib/meshcore/git-rev.txt`, remove the `/tmp`
+   copy. `git-rev.txt` is owned differently on the two boxes (root vs. the box
+   user) — redirecting into an existing file keeps its owner and mode.
+3. Wait for the next cron minute and **measure** rather than assume: page footer
+   shows the new version, the engine log gains one `ok:` line per minute,
+   `md5sum /usr/local/bin/mesh-neighbors.py` equals the repo artifact, and
+   `tools/f50-drill.sh` still reports 16 ok per box.
+
+Rollback is the same path in the other direction: install the backup, and the next
+minute runs the old engine.
+
 ## Public page vs. admin area (F50)
 
 One engine run publishes **two page areas**: the public page (`meshbox.html`,
