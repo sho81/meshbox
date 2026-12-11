@@ -1,4 +1,7 @@
-# Feature history (F1–F50)
+# Feature history (F1–F51)
+
+*(F52 reserved: which fields the public page may show. F53 planned: OS upgrade of the
+second box, the post-quantum prerequisite.)*
 
 F-numbers are stable internal change IDs (F40 was never used). They appear in engine comments
 (e.g. "F16 moves the live log to tmpfs") and in test file names
@@ -1351,13 +1354,25 @@ to the link); the admin link back is absolute (`/meshbox.html`) because the :844
 serves both files from the same doc root. `<title>` follows the same rule: box title
 (`box-config.json`) plus the area, so the browser tab distinguishes the two pages.
 
-**The certificate finding, measured: an Ed25519 CA is unusable in Firefox.** The chain
-looked right everywhere — nginx served it, `openssl s_client` said `Verify return code: 0
-(ok)` after the CA was supplied, the leaf SANs matched the address being visited — and
-Firefox answered `SEC_ERROR_CERT_SIGNATURE_ALGORITHM_DISABLED`. That error is not about a
-missing trust anchor (then it would be `SEC_ERROR_UNKNOWN_ISSUER`); NSS refuses to build a
-chain whose **certificate signature algorithm** it has disabled, and Ed25519 certificate
-signatures are on that list. So the CA is **RSA 3072 / SHA-256**, the **leaves stay ECDSA
+**The certificate finding: an Ed25519 CA turned out unusable in Firefox — but the first
+explanation for it did not survive.** The chain looked right everywhere — nginx served it,
+`openssl s_client` said `Verify return code: 0 (ok)` after the CA was supplied, the leaf SANs
+matched the address being visited — and Firefox answered `SEC_ERROR_CERT_SIGNATURE_ALGORITHM_DISABLED`.
+That error is not about a missing trust anchor (then it would be `SEC_ERROR_UNKNOWN_ISSUER`).
+The explanation written on 2026-12-09 — NSS has Ed25519 *certificate* signatures on its disabled
+list — **is not a measurement**: the control experiment on 2026-12-11 ran the same chain builder
+(`certutil -V -u V`, NSS 3.135) over an Ed25519 chain and reported `certificate is valid`, and it
+reported the same over a leaf with a **deliberately corrupted signature** and over a leaf whose
+signature was checked against the **wrong CA key**. That tool verifies no signature in this
+situation, so it proves nothing in either direction. What is measured: the browser outcome (the
+Ed25519 chain refused, the RSA chain accepted), the fact that the leaves carried **no key
+identifier at all** (0 SKI/AKI extensions, so the chain is built by **subject name**), and a
+same-named stale CA from the previous generation sitting in the browser store — with two
+generations of "meshbox admin CA" in one store, name-based chain building is a live hazard.
+Hence two changes that stand on their own: every leaf now carries
+`authorityKeyIdentifier = keyid:always,issuer`, so the chain is built by **key**, and a CA
+generation should use a distinguishable `CA_SUBJECT` so two of them never look alike. And the CA
+is **RSA 3072 / SHA-256**, the **leaves stay ECDSA
 P-256** — small, fast, and an ECDSA leaf under an RSA CA is what both nginx and Firefox
 actually speak. Rehearsed with `deploy/meshbox-pki.sh` in a throwaway `PKI_DIR` before the
 real ceremony: CA `sha256WithRSAEncryption`, leaf `id-ecPublicKey`, `openssl verify` OK.

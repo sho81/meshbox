@@ -4,6 +4,24 @@ Deploy log by date. Feature-by-feature documentation lives in
 [FEATURES.md](FEATURES.md); the F-numbers there are the same IDs you find in
 engine comments and test file names.
 
+## 2026-12-11
+
+- **A correction first: the 2026-12-09 explanation for the Firefox failure is not a
+  measurement.** That entry claims NSS "does not build a chain whose certificate signature
+  algorithm it has disabled", based on `certutil -V`. Control experiment with the same library
+  (NSS 3.135): an **Ed25519** chain reports `certificate is valid` — and so does a leaf with a
+  **deliberately corrupted signature**, and one whose signature is checked against the **wrong
+  CA key**. `certutil -V` verifies no signature in that setup, so it proved nothing in either
+  direction. What measurement does support: the browser outcome (Ed25519 chain refused, RSA
+  chain accepted), leaves with **0 SKI/AKI extensions** (chain built by subject name) and a
+  same-named stale CA from the previous generation in the browser store. The two fixes stand:
+  `authorityKeyIdentifier = keyid:always,issuer` on every leaf (`78d2a05`, chain built by
+  **key**) and the RSA-3072 CA. `FEATURES.md` now says this where the claim was written.
+- **The admin area works in the browser now, and the store check became a tool.** Measured in
+  the NSS store by **fingerprint** (never by nickname — both CA generations are named
+  "meshbox admin CA"): the active profile holds exactly our new CA (trust `C,,`) plus the
+  client certificate, and no trace of the old generation. `origin/main` moved to `78d2a05`;
+  GitHub reports both pending commits `verified=true`.
 ## 2026-12-09
 
 - F51 is new: **the two areas get their names, link each other, and the doc root
