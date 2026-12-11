@@ -15,6 +15,8 @@
 #   D. the public page carries no write control at all
 #   E. only with --write: one authorised write reaches the loopback service and
 #      the access line names the certificate that was used
+#   F. the admin listener answers TLS 1.3 and refuses TLS 1.2 (F54, measured with
+#      openssl; the chain half of F needs F50_CA)
 #
 # Usage:
 #   ./f50-drill.sh <ssh-host> <ssh-user> <http-base> <https-base> [<crt> <key>] [--write]
@@ -216,6 +218,42 @@ if [ -n "$crt" ] && [ -n "$key" ]; then
     fi
 else
     note "no crt/key given: C and E skipped (the admin area needs a client certificate)"
+fi
+
+echo "== F: the admin listener speaks TLS 1.3 and nothing older =="
+# F54. Measured 2026-12-11 before the change: TLS 1.2 was accepted on both boxes,
+# so "TLS 1.3 only" was a claim about a config line, not a property of the wire.
+# The alert number is OpenSSL-version dependent (40 handshake failure on a client
+# that offered a disabled group, 70 protocol version on an old TLS 1.0/1.1 offer),
+# so nothing here pins an alert text - only the handshake outcome is asserted.
+# No client certificate is needed: nginx asks for it AFTER the handshake (check B),
+# so the protocol decision is measurable on its own.
+tls_host=$(printf '%s' "$https_base" | sed -E 's#^https://##')
+tls_ca=()
+[ -n "$ca" ] && tls_ca=(-CAfile "$ca")
+if [ -n "$tls_host" ] && command -v openssl >/dev/null 2>&1; then
+    old=$(openssl s_client -connect "$tls_host" "${tls_ca[@]}" -tls1_2 </dev/null 2>&1)
+    new=$(openssl s_client -connect "$tls_host" "${tls_ca[@]}" -tls1_3 </dev/null 2>&1)
+    if printf '%s' "$old" | grep -q 'New, TLSv1\.2,'; then
+        bad "TLS 1.2 still accepted on $https_base ($(printf '%s' "$old" | grep -m1 'Cipher is'))"
+    else
+        ok "TLS 1.2 refused on $https_base"
+    fi
+    if printf '%s' "$new" | grep -q 'New, TLSv1\.3,'; then
+        if [ -n "$ca" ]; then
+            if printf '%s' "$new" | grep -q 'Verify return code: 0'; then
+                ok "TLS 1.3 works on $https_base and the chain verifies against our CA"
+            else
+                bad "TLS 1.3 handshake on $https_base does not verify against $ca"
+            fi
+        else
+            ok "TLS 1.3 works on $https_base (F50_CA not set: chain not checked)"
+        fi
+    else
+        bad "TLS 1.3 refused on $https_base"
+    fi
+else
+    note "no https base or no openssl on this workstation: F skipped"
 fi
 
 echo "== result: $pass ok, $fail failed =="

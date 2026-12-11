@@ -1,4 +1,4 @@
-# Feature history (F1–F51)
+# Feature history (F1–F54)
 
 *(F52 reserved: which fields the public page may show. F53 planned: OS upgrade of the
 second box, the post-quantum prerequisite.)*
@@ -1390,3 +1390,48 @@ without the old "Neighbors" suffix) and its render checks now expect the area su
 `<title>`. The drill gained **A3**: the doc root really redirects to `meshbox.html` and
 following it reaches a public page without a write control — measured, not read from the
 config. `MESHBOX_VERSION` → **1.51.0**.
+
+## F54 · The admin listener speaks TLS 1.3 and nothing older — introduced 2026-12-11
+
+One line in one artifact — and the two measurements that make that line mean something rather
+than decorate a config file.
+
+**Measured first.** On 2026-12-11 `:8443` answered **TLS 1.3 and TLS 1.2** on both boxes
+(`TLS_AES_256_GCM_SHA384` versus `ECDHE-ECDSA-AES256-GCM-SHA384`). TLS 1.0/1.1 were already
+gone, and even that needed measuring twice: a modern workstation OpenSSL (3.5/4.x) refuses to
+*send* those versions at all (`no protocols available`), so it can tell you nothing about the
+server. Probing the second box with **its own** OpenSSL 3.0 answers an old offer with
+`tlsv1 alert protocol version` (alert 70). That is also the proof that this vHost line governs
+and that the distro `nginx.conf` — which on the second box still reads
+`ssl_protocols TLSv1 TLSv1.1 TLSv1.2 TLSv1.3;` — does not reach `:8443`.
+
+**The change:** `ssl_protocols TLSv1.3;` in `deploy/nginx-mesh-admin.conf`, previously
+`TLSv1.2 TLSv1.3`. The distro files stay untouched on both boxes: measured inert for this
+listener, and editing a package-managed file buys drift for nothing. Deliberately **not**
+included: an `ssl_ciphersuites` pin (all three TLS 1.3 suites are fine, and pinning an order is
+maintenance at every OpenSSL upgrade) and HSTS (this area is reached by address, never by domain
+name — the header would be dead weight).
+
+**The cost, accepted on purpose:** a client without TLS 1.3 can no longer reach the admin area.
+Both admin workstations and any current phone browser speak 1.3; the public read side on
+`:80`/`:8080` is plain HTTP and stays as it is. If a future admin client turns out to be
+TLS-1.2-only, that is a reason to reopen this decision, not to quietly widen the config again.
+
+**Measured after:** the drill grew section **F** — it forces `-tls1_2` and asserts that no
+TLSv1.2 session appears, and forces `-tls1_3` and asserts a session whose chain verifies against
+our CA. No client certificate is needed for this, because nginx asks for one *after* the
+handshake (section B), so the protocol decision is measurable on its own. The alert number is
+OpenSSL-version dependent (40 or 70) and deliberately not asserted. `tests/test-f50.py` grew
+**t57** (exactly one `ssl_protocols` directive in the admin artifact, and it names `TLSv1.3`)
+and **t58** (no directive naming any version below 1.3, **and** the drill must measure the wire
+instead of quoting the config) — 58 → 60 checks.
+
+**Deploy shape:** copy the artifact, then `nginx -t && systemctl reload nginx` **in one**
+command — chained with `;` a broken config gets reloaded anyway. Rollback is the timestamped
+copy in `/root/nginx-conf-backups/`, same pattern. The engine is untouched
+(`MESHBOX_VERSION` stays **1.51.0**): F54 is a configuration feature, not a code feature.
+
+**Out of scope here, planned as F53:** post-quantum. The hybrid key-exchange groups
+(`X25519MLKEM768`) are already offered by the browser's NSS and are accepted by the box on
+Debian 13, but the second box (Debian 12, OpenSSL 3.0) refuses them outright — that gap is an
+OS upgrade, not a config line.

@@ -57,6 +57,8 @@ Covers:
   t53      the engine names the two areas meshbox.html / meshbox-admin.html
   t54,t55  both public listeners redirect the doc root to the public page, and the
            redirect target is exactly what the engine publishes
+  t57,t58  F54: the admin vHost pins ssl_protocols to TLSv1.3 (one directive, no
+           older version), and the drill measures the floor on the wire
 
 Run:  python3 test-f50.py [engine-path]
 """
@@ -635,6 +637,25 @@ check("t55 the redirect target is exactly what the engine publishes",
       re.findall(r"return 302\s+(/\S+)", nginx_public)
       and mod.PUBLIC_PAGE_NAME == PUBLIC_PAGE,
       re.findall(r"return 302\s+(/\S+)", nginx_public))
+
+# F54: the admin listener answers TLS 1.3 only. Measured 2026-12-11 BEFORE the
+# change: both boxes accepted TLS 1.2 here (ECDHE-ECDSA-AES256-GCM-SHA384). What
+# must stay true is that exactly one protocol line governs this vHost and that it
+# names no version below 1.3 — the distro nginx.conf on the second box still lists
+# TLSv1.0/1.1 (measured inert for this listener: the box's own OpenSSL answers old
+# offers with "tlsv1 alert protocol version"), so a second protocol line inside
+# this artifact would silently widen the door again.
+protocols = re.findall(r"^\s*ssl_protocols\s+([^;]+);", nginx_admin, re.M)
+check("t57 admin vHost pins ssl_protocols to TLSv1.3, once",
+      protocols == ["TLSv1.3"], protocols)
+check("t58 TLS floor: no version below 1.3 in the artifact, and the drill measures it",
+      re.search(r"ssl_protocols[^;]*TLSv1(?:\.[0-2])?\s*;", nginx_admin) is None
+      # the drill must assert the wire, not quote the config: a forced 1.2 attempt
+      # that must NOT yield a TLSv1.2 session, and a forced 1.3 that must
+      and 'openssl s_client -connect "$tls_host"' in drill_txt
+      and "-tls1_2" in drill_txt and "-tls1_3" in drill_txt
+      and "New, TLSv1\\.2," in drill_txt and 'bad "TLS 1.2 still accepted' in drill_txt,
+      [ln for ln in nginx_admin.splitlines() if "ssl_protocols" in ln])
 
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"\nF50: {count - failures} of {count} checks passed")

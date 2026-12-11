@@ -22,6 +22,21 @@ engine comments and test file names.
   "meshbox admin CA"): the active profile holds exactly our new CA (trust `C,,`) plus the
   client certificate, and no trace of the old generation. `origin/main` moved to `78d2a05`;
   GitHub reports both pending commits `verified=true`.
+- **F54 is new: the admin listener answers TLS 1.3 and nothing older.** Measured before the
+  change: `:8443` accepted **TLS 1.2** on both boxes, while TLS 1.0/1.1 were already refused by
+  this vHost — proven only by probing the second box with **its own** OpenSSL 3.0 (a modern
+  workstation OpenSSL refuses to *send* old versions), which answers
+  `tlsv1 alert protocol version` (alert 70) and thereby shows that the distro `nginx.conf`
+  (still `TLSv1 TLSv1.1 TLSv1.2 TLSv1.3` on that box) does not reach `:8443`. The artifact now
+  reads `ssl_protocols TLSv1.3;`; the distro files are untouched, no `ssl_ciphersuites` pin and
+  no HSTS (this area is reached by address, not by domain). The drill grew section **F**
+  (forced `-tls1_2` must produce no TLSv1.2 session, forced `-tls1_3` must produce one whose
+  chain verifies against our CA — no client certificate needed, nginx asks for it after the
+  handshake), `test-f50` grew **t57/t58** (**58 → 60 checks**, t58 also requiring that the drill
+  measures the wire instead of quoting the config). Deploy on both boxes follows this commit:
+  backup to `/root/nginx-conf-backups/`, then `nginx -t && systemctl reload nginx` in **one**
+  command; the drill then has **16** checks per box. Engine untouched, `MESHBOX_VERSION` stays
+  **1.51.0**.
 ## 2026-12-09
 
 - F51 is new: **the two areas get their names, link each other, and the doc root
