@@ -37,6 +37,19 @@ engine comments and test file names.
   backup to `/root/nginx-conf-backups/`, then `nginx -t && systemctl reload nginx` in **one**
   command; the drill then has **16** checks per box. Engine untouched, `MESHBOX_VERSION` stays
   **1.51.0**.
+
+- **F54 is live on both boxes, and the deploy exposed a drift.** Measured after the reload, with
+  the second box's own OpenSSL: `tls1`, `tls1_1` **and** `tls1_2` answer `tlsv1 alert protocol
+  version` (alert 70), `tls1_3` negotiates. From the workstation: no session at all for `-tls1_2`
+  on either box, a chain that verifies for `-tls1_3`. Drill section F gives **16/16 per box**
+  (run without `--write`, so the audit path E is still unproven). The finding: the admin vHost on
+  the second box was **never** byte-identical to the artifact - it read `root /var/www/mesh;`,
+  because that box publishes its pages under its own `www_dir` (F27). Copying the artifact
+  verbatim there answers **404** in the admin area, and only drill check C notices. The artifact
+  now names that single box-specific line, and the procedure is: build the variant, `diff` it
+  against the live file (only the intended change may appear), then install with a backup to
+  `/root/nginx-conf-backups/`.
+
 ## 2026-12-09
 
 - F51 is new: **the two areas get their names, link each other, and the doc root

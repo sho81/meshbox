@@ -1435,3 +1435,13 @@ copy in `/root/nginx-conf-backups/`, same pattern. The engine is untouched
 (`X25519MLKEM768`) are already offered by the browser's NSS and are accepted by the box on
 Debian 13, but the second box (Debian 12, OpenSSL 3.0) refuses them outright — that gap is an
 OS upgrade, not a config line.
+
+**Deployed the same day, and the deploy found a drift.** Measured afterwards, with the box's own
+OpenSSL on the second box: `tls1`, `tls1_1` **and** `tls1_2` now come back as
+`tlsv1 alert protocol version` (alert 70), `tls1_3` negotiates; from the workstation both boxes give
+no session for `-tls1_2` and a verifying chain for `-tls1_3`. The drill measures **16/16 on each box**.
+The finding: the second box's live file was **never** byte-identical to this artifact — it carries
+`root /var/www/mesh;` because that box publishes its pages there (F27, `www_dir`). Installing the
+artifact verbatim there answers **404** in the admin area, and only drill check C catches it. So the
+one box-specific line is now named in the artifact itself, and the deploy procedure is: build the
+variant, `diff` it against the live file (only the intended change may show up), then install.
