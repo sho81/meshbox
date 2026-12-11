@@ -35,8 +35,9 @@ engine comments and test file names.
   handshake), `test-f50` grew **t57/t58** (**58 → 60 checks**, t58 also requiring that the drill
   measures the wire instead of quoting the config). Deploy on both boxes follows this commit:
   backup to `/root/nginx-conf-backups/`, then `nginx -t && systemctl reload nginx` in **one**
-  command; the drill then has **16** checks per box. Engine untouched, `MESHBOX_VERSION` stays
-  **1.51.0**.
+  command; the drill then has **16** checks per box. The engine's code is untouched, its version is
+  not: the F45 policy is `minor == F-number of the newest documented feature` and `test-f47` t1
+  enforces it from FEATURES.md, so F54 ships as **1.54.0** (52/53 remain unused gaps).
 
 - **F54 is live on both boxes, and the deploy exposed a drift.** Measured after the reload, with
   the second box's own OpenSSL: `tls1`, `tls1_1` **and** `tls1_2` answer `tlsv1 alert protocol

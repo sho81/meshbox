@@ -1428,8 +1428,12 @@ instead of quoting the config) — 58 → 60 checks.
 
 **Deploy shape:** copy the artifact, then `nginx -t && systemctl reload nginx` **in one**
 command — chained with `;` a broken config gets reloaded anyway. Rollback is the timestamped
-copy in `/root/nginx-conf-backups/`, same pattern. The engine is untouched
-(`MESHBOX_VERSION` stays **1.51.0**): F54 is a configuration feature, not a code feature.
+copy in `/root/nginx-conf-backups/`, same pattern. The engine's **code** is untouched, but the
+version still moves: the F45 policy is `minor == F-number of the newest feature`, and `test-f47` t1
+checks that against the `## F<id> ·` headings in FEATURES.md — so a configuration feature bumps
+`MESHBOX_VERSION` too, here to **1.54.0** (52 and 53 stay unused gaps, like F40). CI is what said
+so: the first push of this feature failed `test-f47 t1`, because the commit promised "the version
+stays 1.51.0" while adding an F54 heading.
 
 **Out of scope here, planned as F53:** post-quantum. The hybrid key-exchange groups
 (`X25519MLKEM768`) are already offered by the browser's NSS and are accepted by the box on

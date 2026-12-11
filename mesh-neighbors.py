@@ -303,7 +303,12 @@ USB_STATE_FILE = os.path.join(STATE_DIR, "usb-state.json")
 #      deployments; MAJOR is reserved for breaking changes of the config or
 #      state-file formats. Bump it here with each feature; the page footer,
 #      FEATURES.md and CHANGELOG.md must agree with it.
-MESHBOX_VERSION = "1.51.0"
+#      The rule is checked, not remembered: test-f47 t1 compares this minor
+#      against the newest `## F<id> ·` heading in FEATURES.md. It therefore
+#      does not matter whether a feature changes engine code at all - F54
+#      (TLS 1.3 only, one nginx line) bumps the version to 1.54.0 with this
+#      file otherwise unchanged, and 52/53 stay unused gaps like F40.
+MESHBOX_VERSION = "1.54.0"
 MESHBOX_REPO_URL = "https://github.com/sho81/meshbox"
 # Full git hash of what is deployed: the box has no repo checkout, so the
 # deploy step writes `git rev-parse HEAD` into this box-local file. Missing or
